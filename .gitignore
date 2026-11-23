@@ -28,3 +28,7 @@ dist-ssr
 .env.example
 .env.local
 .env.*.local
+.agent
+
+*.h5
+assets/*.h5

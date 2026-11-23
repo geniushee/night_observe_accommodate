@@ -1,0 +1,1070 @@
+{
+  "tileSizeDeg": 10,
+  "latMin": 5,
+  "latMax": 75,
+  "lonMin": 60,
+  "lonMax": 180,
+  "ppd": 120.0,
+  "tiles": {
+    "5_60": {
+      "hasData": true,
+      "file": "tile_5_60.png",
+      "bounds": [
+        5,
+        15,
+        60,
+        70
+      ],
+      "width": 1200,
+      "height": 1220,
+      "sizeKb": 6.1
+    },
+    "5_70": {
+      "hasData": true,
+      "file": "tile_5_70.png",
+      "bounds": [
+        5,
+        15,
+        70,
+        80
+      ],
+      "width": 1200,
+      "height": 1220,
+      "sizeKb": 94.6
+    },
+    "5_80": {
+      "hasData": true,
+      "file": "tile_5_80.png",
+      "bounds": [
+        5,
+        15,
+        80,
+        90
+      ],
+      "width": 1200,
+      "height": 1220,
+      "sizeKb": 37.1
+    },
+    "5_90": {
+      "hasData": true,
+      "file": "tile_5_90.png",
+      "bounds": [
+        5,
+        15,
+        90,
+        100
+      ],
+      "width": 1200,
+      "height": 1220,
+      "sizeKb": 85.1
+    },
+    "5_100": {
+      "hasData": true,
+      "file": "tile_5_100.png",
+      "bounds": [
+        5,
+        15,
+        100,
+        110
+      ],
+      "width": 1200,
+      "height": 1220,
+      "sizeKb": 158.1
+    },
+    "5_110": {
+      "hasData": true,
+      "file": "tile_5_110.png",
+      "bounds": [
+        5,
+        15,
+        110,
+        120
+      ],
+      "width": 1200,
+      "height": 1220,
+      "sizeKb": 52.3
+    },
+    "5_120": {
+      "hasData": true,
+      "file": "tile_5_120.png",
+      "bounds": [
+        5,
+        15,
+        120,
+        130
+      ],
+      "width": 1200,
+      "height": 1220,
+      "sizeKb": 121.1
+    },
+    "5_130": {
+      "hasData": true,
+      "file": "tile_5_130.png",
+      "bounds": [
+        5,
+        15,
+        130,
+        140
+      ],
+      "width": 1200,
+      "height": 1220,
+      "sizeKb": 8.1
+    },
+    "5_140": {
+      "hasData": true,
+      "file": "tile_5_140.png",
+      "bounds": [
+        5,
+        15,
+        140,
+        150
+      ],
+      "width": 1200,
+      "height": 1220,
+      "sizeKb": 9.8
+    },
+    "5_150": {
+      "hasData": true,
+      "file": "tile_5_150.png",
+      "bounds": [
+        5,
+        15,
+        150,
+        160
+      ],
+      "width": 1200,
+      "height": 1220,
+      "sizeKb": 7.3
+    },
+    "5_160": {
+      "hasData": true,
+      "file": "tile_5_160.png",
+      "bounds": [
+        5,
+        15,
+        160,
+        170
+      ],
+      "width": 1200,
+      "height": 1220,
+      "sizeKb": 7.5
+    },
+    "5_170": {
+      "hasData": true,
+      "file": "tile_5_170.png",
+      "bounds": [
+        5,
+        15,
+        170,
+        180
+      ],
+      "width": 1200,
+      "height": 1220,
+      "sizeKb": 7.1
+    },
+    "15_60": {
+      "hasData": true,
+      "file": "tile_15_60.png",
+      "bounds": [
+        15,
+        25,
+        60,
+        70
+      ],
+      "width": 1200,
+      "height": 1279,
+      "sizeKb": 38.6
+    },
+    "15_70": {
+      "hasData": true,
+      "file": "tile_15_70.png",
+      "bounds": [
+        15,
+        25,
+        70,
+        80
+      ],
+      "width": 1200,
+      "height": 1279,
+      "sizeKb": 164.9
+    },
+    "15_80": {
+      "hasData": true,
+      "file": "tile_15_80.png",
+      "bounds": [
+        15,
+        25,
+        80,
+        90
+      ],
+      "width": 1200,
+      "height": 1279,
+      "sizeKb": 133.4
+    },
+    "15_90": {
+      "hasData": true,
+      "file": "tile_15_90.png",
+      "bounds": [
+        15,
+        25,
+        90,
+        100
+      ],
+      "width": 1200,
+      "height": 1279,
+      "sizeKb": 148.6
+    },
+    "15_100": {
+      "hasData": true,
+      "file": "tile_15_100.png",
+      "bounds": [
+        15,
+        25,
+        100,
+        110
+      ],
+      "width": 1200,
+      "height": 1279,
+      "sizeKb": 210.2
+    },
+    "15_110": {
+      "hasData": true,
+      "file": "tile_15_110.png",
+      "bounds": [
+        15,
+        25,
+        110,
+        120
+      ],
+      "width": 1200,
+      "height": 1279,
+      "sizeKb": 98.7
+    },
+    "15_120": {
+      "hasData": true,
+      "file": "tile_15_120.png",
+      "bounds": [
+        15,
+        25,
+        120,
+        130
+      ],
+      "width": 1200,
+      "height": 1279,
+      "sizeKb": 48.3
+    },
+    "15_130": {
+      "hasData": false,
+      "bounds": [
+        15,
+        25,
+        130,
+        140
+      ]
+    },
+    "15_140": {
+      "hasData": true,
+      "file": "tile_15_140.png",
+      "bounds": [
+        15,
+        25,
+        140,
+        150
+      ],
+      "width": 1200,
+      "height": 1279,
+      "sizeKb": 7.9
+    },
+    "15_150": {
+      "hasData": true,
+      "file": "tile_15_150.png",
+      "bounds": [
+        15,
+        25,
+        150,
+        160
+      ],
+      "width": 1200,
+      "height": 1279,
+      "sizeKb": 6.0
+    },
+    "15_160": {
+      "hasData": true,
+      "file": "tile_15_160.png",
+      "bounds": [
+        15,
+        25,
+        160,
+        170
+      ],
+      "width": 1200,
+      "height": 1279,
+      "sizeKb": 6.1
+    },
+    "15_170": {
+      "hasData": false,
+      "bounds": [
+        15,
+        25,
+        170,
+        180
+      ]
+    },
+    "25_60": {
+      "hasData": true,
+      "file": "tile_25_60.png",
+      "bounds": [
+        25,
+        35,
+        60,
+        70
+      ],
+      "width": 1200,
+      "height": 1389,
+      "sizeKb": 127.0
+    },
+    "25_70": {
+      "hasData": true,
+      "file": "tile_25_70.png",
+      "bounds": [
+        25,
+        35,
+        70,
+        80
+      ],
+      "width": 1200,
+      "height": 1389,
+      "sizeKb": 179.4
+    },
+    "25_80": {
+      "hasData": true,
+      "file": "tile_25_80.png",
+      "bounds": [
+        25,
+        35,
+        80,
+        90
+      ],
+      "width": 1200,
+      "height": 1389,
+      "sizeKb": 109.4
+    },
+    "25_90": {
+      "hasData": true,
+      "file": "tile_25_90.png",
+      "bounds": [
+        25,
+        35,
+        90,
+        100
+      ],
+      "width": 1200,
+      "height": 1389,
+      "sizeKb": 127.3
+    },
+    "25_100": {
+      "hasData": true,
+      "file": "tile_25_100.png",
+      "bounds": [
+        25,
+        35,
+        100,
+        110
+      ],
+      "width": 1200,
+      "height": 1389,
+      "sizeKb": 195.1
+    },
+    "25_110": {
+      "hasData": true,
+      "file": "tile_25_110.png",
+      "bounds": [
+        25,
+        35,
+        110,
+        120
+      ],
+      "width": 1200,
+      "height": 1389,
+      "sizeKb": 201.9
+    },
+    "25_120": {
+      "hasData": true,
+      "file": "tile_25_120.png",
+      "bounds": [
+        25,
+        35,
+        120,
+        130
+      ],
+      "width": 1200,
+      "height": 1389,
+      "sizeKb": 105.0
+    },
+    "25_130": {
+      "hasData": true,
+      "file": "tile_25_130.png",
+      "bounds": [
+        25,
+        35,
+        130,
+        140
+      ],
+      "width": 1200,
+      "height": 1389,
+      "sizeKb": 62.5
+    },
+    "25_140": {
+      "hasData": true,
+      "file": "tile_25_140.png",
+      "bounds": [
+        25,
+        35,
+        140,
+        150
+      ],
+      "width": 1200,
+      "height": 1389,
+      "sizeKb": 8.4
+    },
+    "25_150": {
+      "hasData": false,
+      "bounds": [
+        25,
+        35,
+        150,
+        160
+      ]
+    },
+    "25_160": {
+      "hasData": false,
+      "bounds": [
+        25,
+        35,
+        160,
+        170
+      ]
+    },
+    "25_170": {
+      "hasData": false,
+      "bounds": [
+        25,
+        35,
+        170,
+        180
+      ]
+    },
+    "35_60": {
+      "hasData": true,
+      "file": "tile_35_60.png",
+      "bounds": [
+        35,
+        45,
+        60,
+        70
+      ],
+      "width": 1200,
+      "height": 1571,
+      "sizeKb": 141.4
+    },
+    "35_70": {
+      "hasData": true,
+      "file": "tile_35_70.png",
+      "bounds": [
+        35,
+        45,
+        70,
+        80
+      ],
+      "width": 1200,
+      "height": 1571,
+      "sizeKb": 134.0
+    },
+    "35_80": {
+      "hasData": true,
+      "file": "tile_35_80.png",
+      "bounds": [
+        35,
+        45,
+        80,
+        90
+      ],
+      "width": 1200,
+      "height": 1571,
+      "sizeKb": 105.2
+    },
+    "35_90": {
+      "hasData": true,
+      "file": "tile_35_90.png",
+      "bounds": [
+        35,
+        45,
+        90,
+        100
+      ],
+      "width": 1200,
+      "height": 1571,
+      "sizeKb": 93.8
+    },
+    "35_100": {
+      "hasData": true,
+      "file": "tile_35_100.png",
+      "bounds": [
+        35,
+        45,
+        100,
+        110
+      ],
+      "width": 1200,
+      "height": 1571,
+      "sizeKb": 133.9
+    },
+    "35_110": {
+      "hasData": true,
+      "file": "tile_35_110.png",
+      "bounds": [
+        35,
+        45,
+        110,
+        120
+      ],
+      "width": 1200,
+      "height": 1571,
+      "sizeKb": 169.0
+    },
+    "35_120": {
+      "hasData": true,
+      "file": "tile_35_120.png",
+      "bounds": [
+        35,
+        45,
+        120,
+        130
+      ],
+      "width": 1200,
+      "height": 1571,
+      "sizeKb": 174.8
+    },
+    "35_130": {
+      "hasData": true,
+      "file": "tile_35_130.png",
+      "bounds": [
+        35,
+        45,
+        130,
+        140
+      ],
+      "width": 1200,
+      "height": 1571,
+      "sizeKb": 84.9
+    },
+    "35_140": {
+      "hasData": true,
+      "file": "tile_35_140.png",
+      "bounds": [
+        35,
+        45,
+        140,
+        150
+      ],
+      "width": 1200,
+      "height": 1571,
+      "sizeKb": 80.4
+    },
+    "35_150": {
+      "hasData": false,
+      "bounds": [
+        35,
+        45,
+        150,
+        160
+      ]
+    },
+    "35_160": {
+      "hasData": false,
+      "bounds": [
+        35,
+        45,
+        160,
+        170
+      ]
+    },
+    "35_170": {
+      "hasData": false,
+      "bounds": [
+        35,
+        45,
+        170,
+        180
+      ]
+    },
+    "45_60": {
+      "hasData": true,
+      "file": "tile_45_60.png",
+      "bounds": [
+        45,
+        55,
+        60,
+        70
+      ],
+      "width": 1200,
+      "height": 1876,
+      "sizeKb": 122.5
+    },
+    "45_70": {
+      "hasData": true,
+      "file": "tile_45_70.png",
+      "bounds": [
+        45,
+        55,
+        70,
+        80
+      ],
+      "width": 1200,
+      "height": 1876,
+      "sizeKb": 127.9
+    },
+    "45_80": {
+      "hasData": true,
+      "file": "tile_45_80.png",
+      "bounds": [
+        45,
+        55,
+        80,
+        90
+      ],
+      "width": 1200,
+      "height": 1876,
+      "sizeKb": 144.1
+    },
+    "45_90": {
+      "hasData": true,
+      "file": "tile_45_90.png",
+      "bounds": [
+        45,
+        55,
+        90,
+        100
+      ],
+      "width": 1200,
+      "height": 1876,
+      "sizeKb": 74.1
+    },
+    "45_100": {
+      "hasData": true,
+      "file": "tile_45_100.png",
+      "bounds": [
+        45,
+        55,
+        100,
+        110
+      ],
+      "width": 1200,
+      "height": 1876,
+      "sizeKb": 104.1
+    },
+    "45_110": {
+      "hasData": true,
+      "file": "tile_45_110.png",
+      "bounds": [
+        45,
+        55,
+        110,
+        120
+      ],
+      "width": 1200,
+      "height": 1876,
+      "sizeKb": 90.0
+    },
+    "45_120": {
+      "hasData": true,
+      "file": "tile_45_120.png",
+      "bounds": [
+        45,
+        55,
+        120,
+        130
+      ],
+      "width": 1200,
+      "height": 1876,
+      "sizeKb": 135.4
+    },
+    "45_130": {
+      "hasData": true,
+      "file": "tile_45_130.png",
+      "bounds": [
+        45,
+        55,
+        130,
+        140
+      ],
+      "width": 1200,
+      "height": 1876,
+      "sizeKb": 103.8
+    },
+    "45_140": {
+      "hasData": true,
+      "file": "tile_45_140.png",
+      "bounds": [
+        45,
+        55,
+        140,
+        150
+      ],
+      "width": 1200,
+      "height": 1876,
+      "sizeKb": 71.5
+    },
+    "45_150": {
+      "hasData": true,
+      "file": "tile_45_150.png",
+      "bounds": [
+        45,
+        55,
+        150,
+        160
+      ],
+      "width": 1200,
+      "height": 1876,
+      "sizeKb": 27.1
+    },
+    "45_160": {
+      "hasData": true,
+      "file": "tile_45_160.png",
+      "bounds": [
+        45,
+        55,
+        160,
+        170
+      ],
+      "width": 1200,
+      "height": 1876,
+      "sizeKb": 10.8
+    },
+    "45_170": {
+      "hasData": true,
+      "file": "tile_45_170.png",
+      "bounds": [
+        45,
+        55,
+        170,
+        180
+      ],
+      "width": 1200,
+      "height": 1876,
+      "sizeKb": 10.8
+    },
+    "55_60": {
+      "hasData": true,
+      "file": "tile_55_60.png",
+      "bounds": [
+        55,
+        65,
+        60,
+        70
+      ],
+      "width": 1200,
+      "height": 2422,
+      "sizeKb": 124.9
+    },
+    "55_70": {
+      "hasData": true,
+      "file": "tile_55_70.png",
+      "bounds": [
+        55,
+        65,
+        70,
+        80
+      ],
+      "width": 1200,
+      "height": 2422,
+      "sizeKb": 137.0
+    },
+    "55_80": {
+      "hasData": true,
+      "file": "tile_55_80.png",
+      "bounds": [
+        55,
+        65,
+        80,
+        90
+      ],
+      "width": 1200,
+      "height": 2422,
+      "sizeKb": 64.0
+    },
+    "55_90": {
+      "hasData": true,
+      "file": "tile_55_90.png",
+      "bounds": [
+        55,
+        65,
+        90,
+        100
+      ],
+      "width": 1200,
+      "height": 2422,
+      "sizeKb": 78.6
+    },
+    "55_100": {
+      "hasData": true,
+      "file": "tile_55_100.png",
+      "bounds": [
+        55,
+        65,
+        100,
+        110
+      ],
+      "width": 1200,
+      "height": 2422,
+      "sizeKb": 62.2
+    },
+    "55_110": {
+      "hasData": true,
+      "file": "tile_55_110.png",
+      "bounds": [
+        55,
+        65,
+        110,
+        120
+      ],
+      "width": 1200,
+      "height": 2422,
+      "sizeKb": 68.1
+    },
+    "55_120": {
+      "hasData": true,
+      "file": "tile_55_120.png",
+      "bounds": [
+        55,
+        65,
+        120,
+        130
+      ],
+      "width": 1200,
+      "height": 2422,
+      "sizeKb": 59.9
+    },
+    "55_130": {
+      "hasData": true,
+      "file": "tile_55_130.png",
+      "bounds": [
+        55,
+        65,
+        130,
+        140
+      ],
+      "width": 1200,
+      "height": 2422,
+      "sizeKb": 43.2
+    },
+    "55_140": {
+      "hasData": true,
+      "file": "tile_55_140.png",
+      "bounds": [
+        55,
+        65,
+        140,
+        150
+      ],
+      "width": 1200,
+      "height": 2422,
+      "sizeKb": 31.7
+    },
+    "55_150": {
+      "hasData": true,
+      "file": "tile_55_150.png",
+      "bounds": [
+        55,
+        65,
+        150,
+        160
+      ],
+      "width": 1200,
+      "height": 2422,
+      "sizeKb": 40.0
+    },
+    "55_160": {
+      "hasData": true,
+      "file": "tile_55_160.png",
+      "bounds": [
+        55,
+        65,
+        160,
+        170
+      ],
+      "width": 1200,
+      "height": 2422,
+      "sizeKb": 35.8
+    },
+    "55_170": {
+      "hasData": true,
+      "file": "tile_55_170.png",
+      "bounds": [
+        55,
+        65,
+        170,
+        180
+      ],
+      "width": 1200,
+      "height": 2422,
+      "sizeKb": 24.7
+    },
+    "65_60": {
+      "hasData": true,
+      "file": "tile_65_60.png",
+      "bounds": [
+        65,
+        75,
+        60,
+        70
+      ],
+      "width": 1200,
+      "height": 3583,
+      "sizeKb": 61.7
+    },
+    "65_70": {
+      "hasData": true,
+      "file": "tile_65_70.png",
+      "bounds": [
+        65,
+        75,
+        70,
+        80
+      ],
+      "width": 1200,
+      "height": 3583,
+      "sizeKb": 85.9
+    },
+    "65_80": {
+      "hasData": true,
+      "file": "tile_65_80.png",
+      "bounds": [
+        65,
+        75,
+        80,
+        90
+      ],
+      "width": 1200,
+      "height": 3583,
+      "sizeKb": 67.8
+    },
+    "65_90": {
+      "hasData": true,
+      "file": "tile_65_90.png",
+      "bounds": [
+        65,
+        75,
+        90,
+        100
+      ],
+      "width": 1200,
+      "height": 3583,
+      "sizeKb": 23.6
+    },
+    "65_100": {
+      "hasData": true,
+      "file": "tile_65_100.png",
+      "bounds": [
+        65,
+        75,
+        100,
+        110
+      ],
+      "width": 1200,
+      "height": 3583,
+      "sizeKb": 24.9
+    },
+    "65_110": {
+      "hasData": true,
+      "file": "tile_65_110.png",
+      "bounds": [
+        65,
+        75,
+        110,
+        120
+      ],
+      "width": 1200,
+      "height": 3583,
+      "sizeKb": 35.5
+    },
+    "65_120": {
+      "hasData": true,
+      "file": "tile_65_120.png",
+      "bounds": [
+        65,
+        75,
+        120,
+        130
+      ],
+      "width": 1200,
+      "height": 3583,
+      "sizeKb": 32.2
+    },
+    "65_130": {
+      "hasData": true,
+      "file": "tile_65_130.png",
+      "bounds": [
+        65,
+        75,
+        130,
+        140
+      ],
+      "width": 1200,
+      "height": 3583,
+      "sizeKb": 38.4
+    },
+    "65_140": {
+      "hasData": true,
+      "file": "tile_65_140.png",
+      "bounds": [
+        65,
+        75,
+        140,
+        150
+      ],
+      "width": 1200,
+      "height": 3583,
+      "sizeKb": 32.1
+    },
+    "65_150": {
+      "hasData": true,
+      "file": "tile_65_150.png",
+      "bounds": [
+        65,
+        75,
+        150,
+        160
+      ],
+      "width": 1200,
+      "height": 3583,
+      "sizeKb": 27.4
+    },
+    "65_160": {
+      "hasData": true,
+      "file": "tile_65_160.png",
+      "bounds": [
+        65,
+        75,
+        160,
+        170
+      ],
+      "width": 1200,
+      "height": 3583,
+      "sizeKb": 34.7
+    },
+    "65_170": {
+      "hasData": true,
+      "file": "tile_65_170.png",
+      "bounds": [
+        65,
+        75,
+        170,
+        180
+      ],
+      "width": 1200,
+      "height": 3583,
+      "sizeKb": 29.7
+    }
+  }
+}

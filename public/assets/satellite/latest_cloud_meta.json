@@ -1,0 +1,17 @@
+{
+  "source": "KMA GK2A (천리안 2A호)",
+  "channel": "ir105 (적외선 10.5µm 야간 구름 관측)",
+  "area": "ko",
+  "areaName": "한반도 고해상도",
+  "observationTime": "2026-11-22 23:10 KST",
+  "sourceUrl": "https://www.weather.go.kr/w/repositary/image/sat/gk2a/KO/gk2a_ami_le1b_ir105_ko020lc_202611221410.png",
+  "bounds": {
+    "south": 28.0,
+    "north": 44.0,
+    "west": 120.0,
+    "east": 134.0
+  },
+  "updatedAt": "2026-11-22T14:16:38.248611+00:00",
+  "latestImagePath": "/assets/satellite/latest_cloud.png",
+  "archiveImagePath": "/assets/satellite/archive/gk2a_ko_202611222310.png"
+}

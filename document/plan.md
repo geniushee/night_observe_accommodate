@@ -9,18 +9,18 @@
 ## 2. 핵심 요구사항 및 세부 실행 계획
 
 ### [1단계] VIIRS 광공해 지도 네이버 지도 오버레이 (완료 ✅)
-* **데이터 리소스:** `assets/asia2025.png` (David J. Lorenz 2025 VIIRS 밤하늘 밝기 래스터 데이터)
-* **지도 엔진:** 네이버 지도 자바스크립트 API v3 (`naver.maps`)
+* **데이터 리소스:** `assets/asia2025.png` (David J. Lorenz 2025 VIIRS 밤하늘 밝기 래스터 데이터, 14400x8400, 120 PPD)
+* **지도 엔진:** 네이버 지도 자바스크립트 API v3 (`naver.maps`) + 공식 OpenStreetMap 전 세계 타일셋
 * **세부 작업:**
-  1. [x] `assets/` 디렉토리 구성 및 대한민국 영역 최적화 이미지(`public/assets/korea_lp2025.png`) 전처리 스크립트 작성
-     - 좌표계 변환: 정방도법(Plate Carrée, EPSG:4326) $\rightarrow$ 네이버 지도가 사용하는 구면 메르카토르(Web Mercator, EPSG:3857) 정밀 워핑
-     - 영역 최적화: 대한민국 전역 (남단 마라도 33.0°N ~ 북단 고성 38.9°N, 서단 백령도 124.5°E ~ 동단 독도 132.0°E)에 맞춰 크롭하여 해외 불필요 영역 배제 및 용량 경량화 (69.4KB)
-     - 투명도 처리: 광공해가 없는 칠흑 영역은 완전 투명(Alpha=0), 불빛 영역은 반투명(Alpha=180)
-  2. [x] React 컴포넌트(`NaverMap.tsx`) 구현 및 네이버 지도 SDK 동적 로더 연동
-  3. [x] `naver.maps.GroundOverlay`를 이용한 광공해 이미지 오버레이 적용 (정확한 `LatLngBounds` 매핑)
-  4. [x] 전체 화면(Full Screen) 지도 레이아웃 구현 및 대한민국 외 지역 이동 제한 (`maxBounds`)
-  5. [x] 오버레이 On/Off 토글, 실시간 투명도(Opacity) 슬라이더, 지도 타입 전환(일반/위성/지형도), 광공해 등급 범례 패널 UI 제공
-  6. [x] NCP Client ID 입력/수정 모달 UI 제공 (LocalStorage 저장 연동)
+  1. [x] `assets/` 디렉토리 구성 및 대한민국 영역 최적화 이미지(`public/assets/korea_lp2025.png`) 1차 검증
+  2. [x] **10° × 10° 무손실 지리 격자 동적 타일링 구축 (`scripts/generate_grid_tiles.py`)**:
+     - 원본 14400x8400 이미지를 위도 5°N~75°N(7구간), 경도 60°E~180°E(12구간) 총 84개 타일로 100% 무손실 120 PPD 해상도 보존 분할
+     - Web Mercator(EPSG:3857) 정밀 워핑 및 알파 채널 최적화 (자연 밤하늘 `Alpha=0` 투명화, 불빛 영역 반투명)
+     - 76개 타일 생성 (총 5.85MB, 타일당 20~180KB 경량화), 광공해 없는 심해/극지 8개 타일 0바이트 최적화
+  3. [x] React 컴포넌트(`NaverMap.tsx`)에 뷰포트 기반 동적 타일 로더/언로더 구현
+     - 현재 화면에 걸친 2~6개 타일만 실시간 동적 로드, 뷰포트 이탈 시 자동 메모리 해제
+  4. [x] 전 세계 360도 무제한 스크롤 및 줌 지원 (`minZoom: 0`, `maxZoom: 19`, OpenStreetMap 글로벌 타일셋 하이브리드 연동)
+  5. [x] 오버레이 On/Off 토글, 실시간 투명도(Opacity) 슬라이더, 지도 타입 전환(OSM/일반/위성/지형도), 광공해 등급 범례 패널 UI 제공
 
 ### [2단계] 숙박 정보 API 연동 및 지도 표기 (완료 ✅)
 * **데이터 소스:** 한국관광공사 TourAPI (KorService2 `searchStay2` 및 `searchKeyword2`)

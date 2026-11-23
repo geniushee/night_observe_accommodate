@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useState, useCallback, useEffect } from "react";
 import { NaverMap } from "./components/Map/NaverMap";
 import { MapControls } from "./components/Map/MapControls";
 import { LegendPanel } from "./components/Map/LegendPanel";
 import { NearbyStaysDrawer } from "./components/Map/NearbyStaysDrawer";
 import type { StayItem } from "./types/stay";
 import { Moon } from "lucide-react";
+import { Analytics } from "@vercel/analytics/react";
 
 export function App() {
   // .env 환경변수에서 네이버 지도 Client ID 로드
@@ -12,16 +13,38 @@ export function App() {
 
   const [showOverlay, setShowOverlay] = useState(true);
   const [opacity, setOpacity] = useState(0.85);
-  const [mapType, setMapType] = useState("NORMAL");
+  const [mapType, setMapType] = useState("osm"); // 동아시아를 넘어서 전 세계 무제한 탐색이 가능한 OSM을 기본값으로 설정
+  const [overlayType, setOverlayType] = useState<"viirs" | "nasa" | "both">("viirs");
   const [isLegendOpen, setIsLegendOpen] = useState(false);
+
+  // 기상청 천리안 2A호 실시간 위성 구름 레이어 상태
+  const [showCloudOverlay, setShowCloudOverlay] = useState(true);
+  const [cloudOpacity, setCloudOpacity] = useState(0.75);
+  const [cloudObsTime, setCloudObsTime] = useState<string>("");
+
+  useEffect(() => {
+    fetch("/assets/satellite/latest_cloud_meta.json")
+      .then((res) => {
+        if (!res.ok) throw new Error("Metadata not found");
+        return res.json();
+      })
+      .then((data) => {
+        if (data.observationTime) {
+          setCloudObsTime(data.observationTime);
+        }
+      })
+      .catch(() => {
+        // 메타데이터가 아직 생성 전인 경우 무시
+      });
+  }, []);
 
   // 화면 중심 인근 상위 10개 숙소 목록 및 선택된 숙소 ID
   const [top10Stays, setTop10Stays] = useState<StayItem[]>([]);
   const [selectedStayId, setSelectedStayId] = useState<string | null>(null);
 
-  const handleSelectStay = (stay: StayItem) => {
+  const handleSelectStay = useCallback((stay: StayItem) => {
     setSelectedStayId(stay.id);
-  };
+  }, []);
 
   return (
     <div className="relative w-screen h-screen overflow-hidden bg-slate-950 font-sans select-none">
@@ -31,6 +54,9 @@ export function App() {
         showOverlay={showOverlay}
         opacity={opacity}
         mapType={mapType}
+        overlayType={overlayType}
+        showCloudOverlay={showCloudOverlay}
+        cloudOpacity={cloudOpacity}
         onUpdateTop10Stays={setTop10Stays}
         selectedStayId={selectedStayId}
         onSelectStay={handleSelectStay}
@@ -64,6 +90,13 @@ export function App() {
         onChangeOpacity={setOpacity}
         mapType={mapType}
         onChangeMapType={setMapType}
+        overlayType={overlayType}
+        onChangeOverlayType={setOverlayType}
+        showCloudOverlay={showCloudOverlay}
+        onToggleCloudOverlay={() => setShowCloudOverlay((prev) => !prev)}
+        cloudOpacity={cloudOpacity}
+        onChangeCloudOpacity={setCloudOpacity}
+        cloudObsTime={cloudObsTime}
         onToggleLegend={() => setIsLegendOpen((prev) => !prev)}
         isLegendOpen={isLegendOpen}
       />
@@ -77,6 +110,9 @@ export function App() {
 
       {/* 5. 좌측 하단 광공해 등급 범례 패널 */}
       <LegendPanel isOpen={isLegendOpen} onClose={() => setIsLegendOpen(false)} />
+
+      {/* 6. Vercel Web Analytics 추적 태그 */}
+      <Analytics />
     </div>
   );
 }

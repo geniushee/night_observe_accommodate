@@ -1,6 +1,11 @@
 import React, { useEffect, useRef, useState, useCallback } from "react";
 import { loadNaverMapScript } from "../../utils/naverMapLoader";
 import { getTop10NearestStays } from "../../utils/stayFilter";
+import {
+  MapLayerHub,
+  TiledGroundOverlayLayer,
+  SingleGroundOverlayLayer,
+} from "../../utils/mapLayerManager";
 import type { StayItem } from "../../types/stay";
 import { AlertCircle, Sparkles } from "lucide-react";
 
@@ -9,6 +14,13 @@ interface NaverMapProps {
   showOverlay: boolean;
   opacity: number;
   mapType: string;
+  overlayType?: "viirs" | "nasa" | "both";
+  showCloudOverlay?: boolean;
+  cloudOpacity?: number;
+  initialCenter?: { lat: number; lng: number };
+  initialZoom?: number;
+  onCenterChange?: (center: { lat: number; lng: number }) => void;
+  onZoomChange?: (zoom: number) => void;
   onUpdateTop10Stays?: (stays: StayItem[]) => void;
   selectedStayId?: string | null;
   onSelectStay?: (stay: StayItem) => void;
@@ -19,6 +31,13 @@ export const NaverMap: React.FC<NaverMapProps> = ({
   showOverlay,
   opacity,
   mapType,
+  overlayType = "viirs",
+  showCloudOverlay = false,
+  cloudOpacity = 0.75,
+  initialCenter = { lat: 37.75, lng: 128.35 },
+  initialZoom = 7,
+  onCenterChange,
+  onZoomChange,
   onUpdateTop10Stays,
   selectedStayId,
   onSelectStay,
@@ -27,11 +46,69 @@ export const NaverMap: React.FC<NaverMapProps> = ({
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const mapInstanceRef = useRef<any>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const overlayInstanceRef = useRef<any>(null);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const markersRef = useRef<any[]>([]);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const infoWindowRef = useRef<any>(null);
+
+  // 지도 현재 위치 및 줌 배율 추적 (레이어 전환 등 상태 변경 시 위치 리셋 방지)
+  const currentCenterRef = useRef<{ lat: number; lng: number }>(initialCenter);
+  const currentZoomRef = useRef<number>(initialZoom);
+
+  // 독립된 레이어 관리자 허브 (타일셋, NASA Black Marble 등 모든 오버레이 레이어 총괄)
+  const layerHubRef = useRef<MapLayerHub | null>(null);
+
+  const getLayerHub = useCallback(() => {
+    if (!layerHubRef.current) {
+      const hub = new MapLayerHub();
+
+      // 1. David J. Lorenz 2025 천문 광공해 모델 (10°x10° 무손실 타일셋)
+      hub.registerLayer(
+        new TiledGroundOverlayLayer({
+          id: "viirs",
+          name: "VIIRS 2025 천문 광공해 모델",
+          manifestUrl: "/assets/tiles/tiles_manifest.json",
+          visible: showOverlay && (overlayType === "viirs" || overlayType === "both"),
+          opacity,
+        })
+      );
+
+      // 2. NASA 2025 Black Marble 실측 야간 위성 불빛 (VNP46A4 H5 변환 데이터)
+      hub.registerLayer(
+        new SingleGroundOverlayLayer({
+          id: "nasa",
+          name: "NASA 2025 Black Marble 위성 불빛",
+          url: "/assets/nasa_viirs_2025_korea.png",
+          bounds: { south: 30.0, north: 40.0, west: 120.0, east: 130.0 },
+          visible: showOverlay && (overlayType === "nasa" || overlayType === "both"),
+          opacity,
+        })
+      );
+
+      // 3. 기상청 천리안 2A호 실시간 위성 구름 레이어 (10분 주기 최신 적외선 구름)
+      hub.registerLayer(
+        new SingleGroundOverlayLayer({
+          id: "cloud",
+          name: "기상청 천리안 2A호 실시간 구름",
+          url: "/assets/satellite/latest_cloud.png",
+          bounds: { south: 28.0, north: 44.0, west: 120.0, east: 134.0 },
+          visible: showCloudOverlay,
+          opacity: cloudOpacity,
+        })
+      );
+
+      layerHubRef.current = hub;
+    }
+    return layerHubRef.current;
+  }, []); // 안정적인 참조 유지 (의존성 비워 지도 재생성 차단)
+
+  // 부모 상태 및 콜백 참조를 ref로 보관하여 불필요한 useEffect/지도 재초기화 방지
+  const onUpdateTop10StaysRef = useRef(onUpdateTop10Stays);
+  onUpdateTop10StaysRef.current = onUpdateTop10Stays;
+
+  const onSelectStayRef = useRef(onSelectStay);
+  onSelectStayRef.current = onSelectStay;
+
+  const prevNearest10IdsRef = useRef<string>("");
 
   const allStaysRef = useRef<StayItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -62,9 +139,11 @@ export const NaverMap: React.FC<NaverMapProps> = ({
     // 주소코드 기반 1차 필터링 및 중심점 최근접 10개 선별
     const nearest10 = getTop10NearestStays(allStaysRef.current, cLat, cLon);
 
-    // 부모에 업데이트 전달
-    if (onUpdateTop10Stays) {
-      onUpdateTop10Stays(nearest10);
+    // 중복 갱신 방지: ID 목록이 동일하면 상위 컴포넌트 렌더링 호출 스킵 (지도 깜빡임 원천 차단)
+    const idsStr = nearest10.map((s) => s.id).join(",");
+    if (idsStr !== prevNearest10IdsRef.current) {
+      prevNearest10IdsRef.current = idsStr;
+      onUpdateTop10StaysRef.current?.(nearest10);
     }
 
     // 기존 마커들 지도에서 제거
@@ -126,7 +205,7 @@ export const NaverMap: React.FC<NaverMapProps> = ({
 
       // 마커 클릭 시 인포윈도우 오픈
       window.naver.maps.Event.addListener(marker, "click", () => {
-        if (onSelectStay) onSelectStay(stay);
+        onSelectStayRef.current?.(stay);
 
         const imgTag = stay.firstimage
           ? `<img src="${stay.firstimage}" style="width: 100%; height: 110px; object-fit: cover; border-radius: 8px 8px 0 0;" alt="${stay.title}" />`
@@ -194,7 +273,7 @@ export const NaverMap: React.FC<NaverMapProps> = ({
 
       markersRef.current.push(marker);
     });
-  }, [onUpdateTop10Stays, onSelectStay]);
+  }, []);
 
   // 선택된 숙소로 지도 이동
   useEffect(() => {
@@ -221,21 +300,25 @@ export const NaverMap: React.FC<NaverMapProps> = ({
       .then(() => {
         if (!mapElementRef.current || !window.naver?.maps) return;
 
-        // 강원도 지리적 중심 좌표 (위도 37.75°N, 경도 128.35°E: 평창/홍천/인제/강릉 중심)
-        const center = new window.naver.maps.LatLng(37.75, 128.35);
-
-        const southKoreaBounds = new window.naver.maps.LatLngBounds(
-          new window.naver.maps.LatLng(32.8, 124.0),
-          new window.naver.maps.LatLng(39.0, 132.5)
+        // 현재 유지되고 있는 위치 및 줌 배율 적용 (초기값 또는 이전 위치)
+        const center = new window.naver.maps.LatLng(
+          currentCenterRef.current.lat,
+          currentCenterRef.current.lng
         );
+        const zoom = currentZoomRef.current;
 
+        // 지도 생성 기본 옵션
         const mapOptions = {
           center,
-          zoom: 9, // 강원도 전역이 화면에 한눈에 보기 좋게 들어오는 최적 줌 레벨
-          minZoom: 6,
-          maxZoom: 18,
-          maxBounds: southKoreaBounds,
-          mapTypeId: window.naver.maps.MapTypeId[mapType] || window.naver.maps.MapTypeId.NORMAL,
+          zoom,
+          minZoom: 0, // 전 세계 줌아웃 가능
+          maxZoom: 19, // 최고 배율 상세 줌인 가능
+          draggable: true,
+          pinchZoom: true,
+          scrollWheel: true,
+          keyboardShortcuts: true,
+          disableKineticPan: false,
+          tileTransition: true,
           zoomControl: true,
           zoomControlOptions: {
             position: window.naver.maps.Position.RIGHT_CENTER,
@@ -252,31 +335,51 @@ export const NaverMap: React.FC<NaverMapProps> = ({
         };
 
         const map = new window.naver.maps.Map(mapElementRef.current, mapOptions);
+
+        // 전 세계 무제한 탐색이 가능한 공식 OpenStreetMap(EPSG:3857, repeatX: true, 줌 0~19) 타일셋 등록
+        const openStreetMapType = new window.naver.maps.ImageMapType({
+          name: "OSM",
+          minZoom: 0,
+          maxZoom: 19,
+          tileSize: new window.naver.maps.Size(256, 256),
+          projection: window.naver.maps.EPSG3857,
+          repeatX: true, // 360도 전 세계 무한 스크롤 허용
+          tileSet: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+          provider: [
+            {
+              title: "OpenStreetMap",
+              link: "https://www.openstreetmap.org/copyright",
+            },
+          ],
+        });
+
+        map.mapTypes.set("osm", openStreetMapType);
+
+        // 초기 지도 타입 적용 (osm 기본값 -> 동아시아를 넘어서 전 세계 무제한 탐색)
+        if (mapType === "osm") {
+          map.setMapTypeId("osm");
+        } else {
+          const typeId = window.naver.maps.MapTypeId[mapType] || mapType;
+          map.setMapTypeId(typeId);
+        }
+
         mapInstanceRef.current = map;
 
-        // GroundOverlay 생성
-        const overlayBounds = new window.naver.maps.LatLngBounds(
-          new window.naver.maps.LatLng(33.0, 124.5),
-          new window.naver.maps.LatLng(38.9, 132.0)
-        );
+        // 독립 분리된 레이어 관리자 허브에 지도 연결 및 초기화
+        const hub = getLayerHub();
+        hub.setMap(map);
 
-        const overlay = new window.naver.maps.GroundOverlay(
-          "/assets/korea_lp2025.png",
-          overlayBounds,
-          {
-            opacity,
-            clickable: false,
-          }
-        );
-
-        if (showOverlay) {
-          overlay.setMap(map);
-        }
-        overlayInstanceRef.current = overlay;
-
-        // 지도 이동 완료(idle) 시 화면 중심 기준 최단거리 10개 마커 자동 갱신
+        // 지도 이동 완료(idle) 시 화면 중심 마커 및 모든 오버레이 레이어 뷰포트 갱신, 위치/줌 상태 저장
         const idleListener = window.naver.maps.Event.addListener(map, "idle", () => {
           updateMarkers();
+          getLayerHub().updateAllViewports();
+
+          const c = map.getCenter();
+          const z = map.getZoom();
+          currentCenterRef.current = { lat: c.lat(), lng: c.lng() };
+          currentZoomRef.current = z;
+          if (onCenterChange) onCenterChange({ lat: c.lat(), lng: c.lng() });
+          if (onZoomChange) onZoomChange(z);
         });
 
         // 창 크기 조절 대응
@@ -287,6 +390,7 @@ export const NaverMap: React.FC<NaverMapProps> = ({
         setTimeout(() => {
           map.autoResize();
           updateMarkers();
+          getLayerHub().updateAllViewports();
         }, 150);
 
         setLoading(false);
@@ -305,32 +409,48 @@ export const NaverMap: React.FC<NaverMapProps> = ({
     return () => {
       markersRef.current.forEach((m) => m.setMap(null));
       markersRef.current = [];
-      if (overlayInstanceRef.current) {
-        overlayInstanceRef.current.setMap(null);
-        overlayInstanceRef.current = null;
-      }
+      layerHubRef.current?.detachMap();
       mapInstanceRef.current = null;
     };
   }, [clientId]);
 
-  // 오버레이 On/Off 토글
+  // 오버레이 On/Off 토글 및 레이어 종류 변경 반영 (지도 재생성 없이 레이어 가시성만 전환)
   useEffect(() => {
-    if (!overlayInstanceRef.current || !mapInstanceRef.current) return;
-    overlayInstanceRef.current.setMap(showOverlay ? mapInstanceRef.current : null);
-  }, [showOverlay]);
+    const hub = getLayerHub();
+    const isViirsVisible = showOverlay && (overlayType === "viirs" || overlayType === "both");
+    const isNasaVisible = showOverlay && (overlayType === "nasa" || overlayType === "both");
+    hub.setLayerVisibility("viirs", isViirsVisible);
+    hub.setLayerVisibility("nasa", isNasaVisible);
+    hub.setLayerVisibility("cloud", showCloudOverlay);
+  }, [showOverlay, overlayType, showCloudOverlay, getLayerHub]);
 
-  // 투명도 변경
+  // 투명도 슬라이더 변경 시: 모든 등록 레이어의 투명도 일괄 갱신 (리로드 및 깜빡임 없음)
   useEffect(() => {
-    if (!overlayInstanceRef.current) return;
-    overlayInstanceRef.current.setOpacity(opacity);
-  }, [opacity]);
+    const hub = getLayerHub();
+    hub.setLayerOpacity("viirs", opacity);
+    hub.setLayerOpacity("nasa", opacity);
+  }, [opacity, getLayerHub]);
 
-  // 지도 타입 변경
+  // 구름 레이어 전용 투명도 갱신
+  useEffect(() => {
+    const hub = getLayerHub();
+    hub.setLayerOpacity("cloud", cloudOpacity);
+  }, [cloudOpacity, getLayerHub]);
+
+  // 지도 타입 변경 (osm, NORMAL, HYBRID, TERRAIN) 시 이전 줌과 위치 유지
   useEffect(() => {
     if (!mapInstanceRef.current || !window.naver?.maps) return;
-    const typeId = window.naver.maps.MapTypeId[mapType];
-    if (typeId) {
+    const c = mapInstanceRef.current.getCenter();
+    const z = mapInstanceRef.current.getZoom();
+    if (mapType === "osm") {
+      mapInstanceRef.current.setMapTypeId("osm");
+    } else {
+      const typeId = window.naver.maps.MapTypeId[mapType] || mapType;
       mapInstanceRef.current.setMapTypeId(typeId);
+    }
+    if (c && z !== undefined) {
+      mapInstanceRef.current.setCenter(c);
+      mapInstanceRef.current.setZoom(z);
     }
   }, [mapType]);
 
