@@ -56,6 +56,7 @@ export class SingleGroundOverlayLayer implements MapLayer {
   init(map: any) {
     if (!map || !window.naver?.maps) return;
     this.map = map;
+    if (!this.url) return;
 
     if (!this.overlay) {
       const latLngBounds = new window.naver.maps.LatLngBounds(
@@ -139,6 +140,7 @@ export class TiledGroundOverlayLayer implements MapLayer {
   visible: boolean;
   opacity: number;
   private manifestUrl: string;
+  private tileBaseUrl: string;
   private manifest: any = null;
   private tileCache: Map<string, any> = new Map();
   private bufferDeg: number;
@@ -148,6 +150,7 @@ export class TiledGroundOverlayLayer implements MapLayer {
     id: string;
     name: string;
     manifestUrl: string;
+    tileBaseUrl?: string;
     visible?: boolean;
     opacity?: number;
     bufferDeg?: number;
@@ -155,6 +158,10 @@ export class TiledGroundOverlayLayer implements MapLayer {
     this.id = options.id;
     this.name = options.name;
     this.manifestUrl = options.manifestUrl;
+    this.tileBaseUrl = (
+      options.tileBaseUrl ||
+      options.manifestUrl.substring(0, options.manifestUrl.lastIndexOf("/"))
+    ).replace(/\/$/, "");
     this.visible = options.visible ?? true;
     this.opacity = options.opacity ?? 0.85;
     this.bufferDeg = options.bufferDeg ?? 10;
@@ -233,7 +240,7 @@ export class TiledGroundOverlayLayer implements MapLayer {
           new window.naver.maps.LatLng(latMax, lonMax)
         );
         overlay = new window.naver.maps.GroundOverlay(
-          `/assets/tiles/${tileInfo.file}`,
+          `${this.tileBaseUrl}/${tileInfo.file}`,
           tileBounds,
           {
             opacity: this.opacity,

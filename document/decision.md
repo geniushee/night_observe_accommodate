@@ -113,3 +113,20 @@
   3. **`MapLayerHub` 및 컨트롤 연동:**
      - `SingleGroundOverlayLayer`에 구름 레이어 등록 및 독립적인 투명도/가시성 토글 UI 제공.
 
+---
+
+### [ADR 011] 프론트엔드 - 백엔드(FastAPI + Airflow + 로컬 스토리지) 완전 분리 아키텍처
+
+- **날짜:** 2026-12-02
+- **배경:**
+  - 데이터 수집 파이프라인(기상청 천리안 2A호 10분 배치, TourAPI 숙소 동기화, 광공해 타일/H5 전처리)과 공간 검색·관측 리뷰 기능이 확장됨에 따라 프론트엔드 저장소와 백엔드/데이터 서버의 역할 분리가 필수적임.
+  - 공공데이터 개인 인증키(`TOUR_API_KEY`, `KMA_SERVICE_KEY`)가 프론트엔드 번들에 노출되지 않도록 서버 측으로 완전히 격리할 필요가 있음.
+- **결정 사항:**
+  1. **독립 서버 프로젝트(`d:\bright_accommodate_sever`) 통합:**
+     - **FastAPI (`app/main.py`):** 인근 청정 숙소 공간 검색(`/api/stays/nearby`), 위성 최신·일자별 메타데이터(`/api/satellite/meta`, `/api/satellite/manifests/{date}`), 레이어 설정(`/api/layers/config`) 및 `/storage`(`local_storage/public` 읽기 전용) 정적 파일 마운트 제공.
+     - **스토리지 계층 분리 (`local_storage/`):** `raw/`(외부 비공개 대용량 원본 `.h5`, `asia2025.png`, 원본 위성 영상)와 `public/`(정제된 위성 프레임·매니페스트, `tiles/`, `nasa/`, `stays/` JSON)으로 이원화하고 원자적 교체(`.tmp.{pid}` $\rightarrow$ `os.replace`) 적용.
+     - **Apache Airflow (`airflow/dags/` & `packages/`):** `satellite_collector_dag`, `satellite_test_dag`, `stays_collector_dag`, `light_pollution_dag`로 수집·전처리 배치 일원화.
+  2. **프론트엔드(`d:\bright_accommodate`) 순수 뷰 클라이언트 경량화:**
+     - 대용량 원본(`assets/`), 정적 데이터(`public/assets/`), 파이프라인(`scripts/`), 클라이언트 필터(`stayFilter.ts`)를 제거하고 `VITE_API_BASE_URL` 기반 API 통신으로 일원화.
+
+

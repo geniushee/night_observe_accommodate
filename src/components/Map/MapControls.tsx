@@ -1,5 +1,5 @@
 import React from "react";
-import { Eye, EyeOff, Layers, Sliders, Info, Sparkles, Cloud } from "lucide-react";
+import { Eye, EyeOff, Layers, Sliders, Info, Sparkles, Cloud, RefreshCw } from "lucide-react";
 
 interface MapControlsProps {
   showOverlay: boolean;
@@ -15,6 +15,8 @@ interface MapControlsProps {
   cloudOpacity: number;
   onChangeCloudOpacity: (val: number) => void;
   cloudObsTime?: string;
+  isMockCloud?: boolean;
+  onRefreshCloud?: () => void;
   onToggleLegend: () => void;
   isLegendOpen: boolean;
 }
@@ -33,6 +35,8 @@ export const MapControls: React.FC<MapControlsProps> = ({
   cloudOpacity,
   onChangeCloudOpacity,
   cloudObsTime,
+  isMockCloud,
+  onRefreshCloud,
   onToggleLegend,
   isLegendOpen,
 }) => {
@@ -114,18 +118,34 @@ export const MapControls: React.FC<MapControlsProps> = ({
             <div className="flex items-center gap-1.5">
               <Cloud className="w-3.5 h-3.5 text-sky-400" />
               <span className="text-xs font-bold text-gray-200">실시간 구름 (천리안 2A)</span>
+              {isMockCloud && (
+                <span className="text-[9px] px-1 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 font-semibold">
+                  테스트 자료
+                </span>
+              )}
             </div>
-            <button
-              onClick={onToggleCloudOverlay}
-              className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold transition cursor-pointer ${
-                showCloudOverlay
-                  ? "bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold"
-                  : "bg-slate-800 hover:bg-slate-700 text-gray-400"
-              }`}
-            >
-              {showCloudOverlay ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
-              {showCloudOverlay ? "구름 켬" : "구름 끔"}
-            </button>
+            <div className="flex items-center gap-1">
+              {onRefreshCloud && (
+                <button
+                  onClick={onRefreshCloud}
+                  title="최신 위성 영상 새로고침"
+                  className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-gray-300 hover:text-white transition cursor-pointer"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                </button>
+              )}
+              <button
+                onClick={onToggleCloudOverlay}
+                className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold transition cursor-pointer ${
+                  showCloudOverlay
+                    ? "bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold"
+                    : "bg-slate-800 hover:bg-slate-700 text-gray-400"
+                }`}
+              >
+                {showCloudOverlay ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                {showCloudOverlay ? "구름 켬" : "구름 끔"}
+              </button>
+            </div>
           </div>
 
           {showCloudOverlay && (

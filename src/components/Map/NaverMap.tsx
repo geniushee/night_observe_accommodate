@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState, useCallback } from "react";
 import { loadNaverMapScript } from "../../utils/naverMapLoader";
-import { getTop10NearestStays } from "../../utils/stayFilter";
+import { API_BASE_URL, fetchNearbyStays } from "../../utils/api";
 import {
   MapLayerHub,
   TiledGroundOverlayLayer,
   SingleGroundOverlayLayer,
+  type LayerBounds,
 } from "../../utils/mapLayerManager";
 import type { StayItem } from "../../types/stay";
 import { AlertCircle, Sparkles } from "lucide-react";
@@ -17,6 +18,8 @@ interface NaverMapProps {
   overlayType?: "viirs" | "nasa" | "both";
   showCloudOverlay?: boolean;
   cloudOpacity?: number;
+  cloudImageUrl?: string;
+  cloudBounds?: LayerBounds;
   initialCenter?: { lat: number; lng: number };
   initialZoom?: number;
   onCenterChange?: (center: { lat: number; lng: number }) => void;
@@ -34,6 +37,8 @@ export const NaverMap: React.FC<NaverMapProps> = ({
   overlayType = "viirs",
   showCloudOverlay = false,
   cloudOpacity = 0.75,
+  cloudImageUrl,
+  cloudBounds,
   initialCenter = { lat: 37.75, lng: 128.35 },
   initialZoom = 7,
   onCenterChange,
@@ -61,36 +66,37 @@ export const NaverMap: React.FC<NaverMapProps> = ({
     if (!layerHubRef.current) {
       const hub = new MapLayerHub();
 
-      // 1. David J. Lorenz 2025 천문 광공해 모델 (10°x10° 무손실 타일셋)
+      // 1. David J. Lorenz 2025 천문 광공해 모델 (서버 스토리지 10°x10° 무손실 타일셋)
       hub.registerLayer(
         new TiledGroundOverlayLayer({
           id: "viirs",
           name: "VIIRS 2025 천문 광공해 모델",
-          manifestUrl: "/assets/tiles/tiles_manifest.json",
+          manifestUrl: `${API_BASE_URL}/storage/tiles/tiles_manifest.json`,
+          tileBaseUrl: `${API_BASE_URL}/storage/tiles`,
           visible: showOverlay && (overlayType === "viirs" || overlayType === "both"),
           opacity,
         })
       );
 
-      // 2. NASA 2025 Black Marble 실측 야간 위성 불빛 (VNP46A4 H5 변환 데이터)
+      // 2. NASA 2025 Black Marble 실측 야간 위성 불빛 (서버 스토리지 서빙)
       hub.registerLayer(
         new SingleGroundOverlayLayer({
           id: "nasa",
           name: "NASA 2025 Black Marble 위성 불빛",
-          url: "/assets/nasa_viirs_2025_korea.png",
+          url: `${API_BASE_URL}/storage/nasa/nasa_viirs_2025_korea.png`,
           bounds: { south: 30.0, north: 40.0, west: 120.0, east: 130.0 },
           visible: showOverlay && (overlayType === "nasa" || overlayType === "both"),
           opacity,
         })
       );
 
-      // 3. 기상청 천리안 2A호 실시간 위성 구름 레이어 (10분 주기 최신 적외선 구름)
+      // 3. 기상청 천리안 2A호 실시간 위성 구름 레이어 (서버 스토리지 10분 주기 갱신)
       hub.registerLayer(
         new SingleGroundOverlayLayer({
           id: "cloud",
           name: "기상청 천리안 2A호 실시간 구름",
-          url: "/assets/satellite/latest_cloud.png",
-          bounds: { south: 28.0, north: 44.0, west: 120.0, east: 134.0 },
+          url: cloudImageUrl || "",
+          bounds: cloudBounds || { south: 28.0, north: 44.0, west: 120.0, east: 134.0 },
           visible: showCloudOverlay,
           opacity: cloudOpacity,
         })
@@ -109,38 +115,38 @@ export const NaverMap: React.FC<NaverMapProps> = ({
   onSelectStayRef.current = onSelectStay;
 
   const prevNearest10IdsRef = useRef<string>("");
+  const staysCacheRef = useRef<Map<string, StayItem>>(new Map());
+  const abortControllerRef = useRef<AbortController | null>(null);
 
-  const allStaysRef = useRef<StayItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // 100개 숙박 데이터 로드
-  useEffect(() => {
-    fetch("/assets/bortle5_stays_100.json")
-      .then((res) => res.json())
-      .then((data: StayItem[]) => {
-        allStaysRef.current = data;
-        if (mapInstanceRef.current) {
-          updateMarkers();
-        }
-      })
-      .catch((err) => console.error("숙박 데이터 로드 실패:", err));
-  }, []);
-
-  // 마커 갱신 함수 (화면 중심 기준 최단거리 10개)
-  const updateMarkers = useCallback(() => {
+  // 마커 갱신 함수 (백엔드 API에서 화면 중심 기준 최단거리 10개 숙소 조회)
+  const updateMarkers = useCallback(async () => {
     const map = mapInstanceRef.current;
-    if (!map || !window.naver?.maps || allStaysRef.current.length === 0) return;
+    if (!map || !window.naver?.maps) return;
 
     const center = map.getCenter();
     const cLat = center.lat();
     const cLon = center.lng();
 
-    // 주소코드 기반 1차 필터링 및 중심점 최근접 10개 선별
-    const nearest10 = getTop10NearestStays(allStaysRef.current, cLat, cLon);
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
 
-    // 중복 갱신 방지: ID 목록이 동일하면 상위 컴포넌트 렌더링 호출 스킵 (지도 깜빡임 원천 차단)
-    const idsStr = nearest10.map((s) => s.id).join(",");
+    let nearest10: StayItem[] = [];
+    try {
+      nearest10 = await fetchNearbyStays(cLat, cLon, 10, 5, controller.signal);
+    } catch (err) {
+      if ((err as Error).name === "AbortError") return;
+      console.error("서버 인근 숙소 조회 실패:", err);
+      return;
+    }
+
+    nearest10.forEach((s) => staysCacheRef.current.set(s.id, s));
+
+    // 중복 갱신 방지: ID 및 거리 문자열이 동일하면 상위 렌더링 스킵
+    const idsStr = nearest10.map((s) => `${s.id}:${s.distanceKm ?? ""}`).join(",");
     if (idsStr !== prevNearest10IdsRef.current) {
       prevNearest10IdsRef.current = idsStr;
       onUpdateTop10StaysRef.current?.(nearest10);
@@ -278,12 +284,21 @@ export const NaverMap: React.FC<NaverMapProps> = ({
   // 선택된 숙소로 지도 이동
   useEffect(() => {
     if (!selectedStayId || !mapInstanceRef.current || !window.naver?.maps) return;
-    const stay = allStaysRef.current.find((s) => s.id === selectedStayId);
+    const stay = staysCacheRef.current.get(selectedStayId);
     if (stay) {
       const targetPos = new window.naver.maps.LatLng(stay.lat, stay.lon);
       mapInstanceRef.current.panTo(targetPos);
     }
   }, [selectedStayId]);
+
+  // 서버 최신 구름 이미지 URL 변경 시 레이어 URL 동기화
+  useEffect(() => {
+    if (!cloudImageUrl) return;
+    const cloudLayer = getLayerHub().getLayer("cloud") as SingleGroundOverlayLayer | undefined;
+    if (cloudLayer && cloudLayer.url !== cloudImageUrl) {
+      cloudLayer.setUrl(cloudImageUrl, cloudBounds);
+    }
+  }, [cloudImageUrl, cloudBounds, getLayerHub]);
 
   // 지도 SDK 초기화
   useEffect(() => {
