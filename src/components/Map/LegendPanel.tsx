@@ -21,7 +21,7 @@ export const LegendPanel: React.FC<LegendPanelProps> = ({ isOpen, onClose }) => 
   ];
 
   return (
-    <div className="absolute bottom-6 left-6 z-30 max-w-sm w-full bg-slate-900/90 text-white p-4 rounded-2xl backdrop-blur-md border border-white/10 shadow-2xl transition-all animate-in fade-in slide-in-from-bottom-2">
+    <div className="absolute bottom-36 left-3 right-3 md:bottom-10 md:left-20 md:right-auto z-30 max-w-sm bg-[#0f1826]/95 text-slate-100 p-4 rounded-2xl backdrop-blur-md border border-white/10 shadow-2xl">
       <div className="flex items-center justify-between pb-2 mb-2 border-b border-white/10">
         <div className="flex items-center gap-2">
           <Info className="w-4 h-4 text-cyan-400" />

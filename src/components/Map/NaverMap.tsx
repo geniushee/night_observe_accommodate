@@ -1,14 +1,24 @@
 import React, { useEffect, useRef, useState, useCallback } from "react";
 import { loadNaverMapScript } from "../../utils/naverMapLoader";
-import { API_BASE_URL, fetchNearbyStays } from "../../utils/api";
+import {
+  fetchLayersConfig,
+  fetchLightPollutionTiles,
+  fetchNearbyStays,
+  fetchViirsLatest,
+  type AssetTileItem,
+  type BboxQuery,
+} from "../../utils/api";
 import {
   MapLayerHub,
+  DynamicTileListLayer,
   TiledGroundOverlayLayer,
-  SingleGroundOverlayLayer,
   type LayerBounds,
 } from "../../utils/mapLayerManager";
 import type { StayItem } from "../../types/stay";
-import { AlertCircle, Sparkles } from "lucide-react";
+import type { ObservationSpot } from "../../types/mvp";
+import { MOCK_SPOTS, MOCK_STAYS } from "../../data/mockData";
+import { MockMapCanvas } from "./MockMapCanvas";
+import { Sparkles } from "lucide-react";
 
 interface NaverMapProps {
   clientId: string;
@@ -20,6 +30,7 @@ interface NaverMapProps {
   cloudOpacity?: number;
   cloudImageUrl?: string;
   cloudBounds?: LayerBounds;
+  cloudTiles?: AssetTileItem[];
   initialCenter?: { lat: number; lng: number };
   initialZoom?: number;
   onCenterChange?: (center: { lat: number; lng: number }) => void;
@@ -27,6 +38,8 @@ interface NaverMapProps {
   onUpdateTop10Stays?: (stays: StayItem[]) => void;
   selectedStayId?: string | null;
   onSelectStay?: (stay: StayItem) => void;
+  onSelectSpot?: (spot: ObservationSpot) => void;
+  onLightPollutionStatusChange?: (available: boolean) => void;
 }
 
 export const NaverMap: React.FC<NaverMapProps> = ({
@@ -39,6 +52,7 @@ export const NaverMap: React.FC<NaverMapProps> = ({
   cloudOpacity = 0.75,
   cloudImageUrl,
   cloudBounds,
+  cloudTiles,
   initialCenter = { lat: 37.75, lng: 128.35 },
   initialZoom = 7,
   onCenterChange,
@@ -46,6 +60,8 @@ export const NaverMap: React.FC<NaverMapProps> = ({
   onUpdateTop10Stays,
   selectedStayId,
   onSelectStay,
+  onSelectSpot,
+  onLightPollutionStatusChange,
 }) => {
   const mapElementRef = useRef<HTMLDivElement>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -66,37 +82,31 @@ export const NaverMap: React.FC<NaverMapProps> = ({
     if (!layerHubRef.current) {
       const hub = new MapLayerHub();
 
-      // 1. David J. Lorenz 2025 천문 광공해 모델 (서버 스토리지 10°x10° 무손실 타일셋)
+      // 1. 천문 광공해 모델 (/api/assets/light-pollution/tiles 동적 타일)
       hub.registerLayer(
-        new TiledGroundOverlayLayer({
+        new DynamicTileListLayer({
           id: "viirs",
           name: "VIIRS 2025 천문 광공해 모델",
-          manifestUrl: `${API_BASE_URL}/storage/tiles/tiles_manifest.json`,
-          tileBaseUrl: `${API_BASE_URL}/storage/tiles`,
           visible: showOverlay && (overlayType === "viirs" || overlayType === "both"),
           opacity,
         })
       );
 
-      // 2. NASA 2025 Black Marble 실측 야간 위성 불빛 (서버 스토리지 서빙)
+      // 2. NASA 2025 Black Marble 실측 야간 위성 불빛 (/api/assets/viirs/latest 동적 타일)
       hub.registerLayer(
-        new SingleGroundOverlayLayer({
+        new DynamicTileListLayer({
           id: "nasa",
           name: "NASA 2025 Black Marble 위성 불빛",
-          url: `${API_BASE_URL}/storage/nasa/nasa_viirs_2025_korea.png`,
-          bounds: { south: 30.0, north: 40.0, west: 120.0, east: 130.0 },
           visible: showOverlay && (overlayType === "nasa" || overlayType === "both"),
           opacity,
         })
       );
 
-      // 3. 기상청 천리안 2A호 실시간 위성 구름 레이어 (서버 스토리지 10분 주기 갱신)
+      // 3. 기상청 천리안 2A호 실시간 위성 구름 레이어 (/api/assets/satellite/latest 동적 타일)
       hub.registerLayer(
-        new SingleGroundOverlayLayer({
+        new DynamicTileListLayer({
           id: "cloud",
           name: "기상청 천리안 2A호 실시간 구름",
-          url: cloudImageUrl || "",
-          bounds: cloudBounds || { south: 28.0, north: 44.0, west: 120.0, east: 134.0 },
           visible: showCloudOverlay,
           opacity: cloudOpacity,
         })
@@ -106,6 +116,105 @@ export const NaverMap: React.FC<NaverMapProps> = ({
     }
     return layerHubRef.current;
   }, []); // 안정적인 참조 유지 (의존성 비워 지도 재생성 차단)
+
+  const layersAbortRef = useRef<AbortController | null>(null);
+  const lpUnavailableRef = useRef(false);
+  const lpFallbackCheckedRef = useRef(false);
+  const onLightPollutionStatusChangeRef = useRef(onLightPollutionStatusChange);
+  useEffect(() => {
+    onLightPollutionStatusChangeRef.current = onLightPollutionStatusChange;
+  }, [onLightPollutionStatusChange]);
+
+  // 뷰포트 영역 기준 /api/assets/light-pollution/tiles 및 /api/assets/viirs/latest 갱신
+  const updateViewportAssets = useCallback(async () => {
+    const map = mapInstanceRef.current;
+    if (!map || !window.naver?.maps) return;
+
+    const bounds = map.getBounds();
+    if (!bounds) return;
+    const sw = bounds.getSW();
+    const ne = bounds.getNE();
+    const bbox: BboxQuery = {
+      south: Math.min(sw.lat(), ne.lat()),
+      north: Math.max(sw.lat(), ne.lat()),
+      west: Math.min(sw.lng(), ne.lng()),
+      east: Math.max(sw.lng(), ne.lng()),
+    };
+
+    layersAbortRef.current?.abort();
+    const controller = new AbortController();
+    layersAbortRef.current = controller;
+
+    const hub = getLayerHub();
+
+    // 1) NASA VIIRS 최신 타일 (/api/assets/viirs/latest)
+    fetchViirsLatest(bbox, controller.signal)
+      .then((res) => {
+        const nasaLayer = hub.getLayer("nasa") as DynamicTileListLayer | undefined;
+        if (nasaLayer && res.tiles.length > 0) {
+          nasaLayer.setTiles(
+            res.tiles.map((t) => ({
+              key: t.assetKey,
+              url: t.url,
+              bounds: t.bounds,
+            }))
+          );
+        }
+      })
+      .catch(() => {
+        // 취소되거나 미가용 시 기존 타일 유지
+      });
+
+    // 2) 천문 광공해 타일 (/api/assets/light-pollution/tiles -> 미게시 시 /api/layers/config 폴백 1회 확인)
+    if (lpUnavailableRef.current) return;
+
+    fetchLightPollutionTiles(bbox, controller.signal)
+      .then((res) => {
+        const lpLayer = hub.getLayer("viirs") as DynamicTileListLayer | undefined;
+        if (lpLayer && res.tiles.length > 0) {
+          lpLayer.setTiles(
+            res.tiles.map((t) => ({
+              key: t.assetKey,
+              url: t.url,
+              bounds: t.bounds,
+            }))
+          );
+          onLightPollutionStatusChangeRef.current?.(true);
+        }
+      })
+      .catch(async (err) => {
+        if ((err as Error).name === "AbortError" || lpFallbackCheckedRef.current) return;
+        lpFallbackCheckedRef.current = true;
+        try {
+          const cfg = await fetchLayersConfig(controller.signal);
+          if (cfg.viirs?.manifestPath) {
+            const manifestRes = await fetch(cfg.viirs.manifestPath, {
+              signal: controller.signal,
+            });
+            if (manifestRes.ok && !hub.getLayer("viirs_manifest_fallback")) {
+              const currentLp = hub.getLayer("viirs");
+              hub.registerLayer(
+                new TiledGroundOverlayLayer({
+                  id: "viirs_manifest_fallback",
+                  name: "VIIRS 2025 매니페스트 폴백",
+                  manifestUrl: cfg.viirs.manifestPath,
+                  tileBaseUrl: cfg.viirs.tileBasePath,
+                  visible: currentLp?.visible ?? false,
+                  opacity: currentLp?.opacity ?? 0.85,
+                })
+              );
+              onLightPollutionStatusChangeRef.current?.(true);
+              return;
+            }
+          }
+        } catch {
+          // 폴백 조회 실패 시 미게시 상태로 처리
+        }
+        // 타일 API와 대체 매니페스트 모두 404이면 반복 요청 중단 및 상태 알림
+        lpUnavailableRef.current = true;
+        onLightPollutionStatusChangeRef.current?.(false);
+      });
+  }, [getLayerHub]);
 
   // 부모 상태 및 콜백 참조를 ref로 보관하여 불필요한 useEffect/지도 재초기화 방지
   const onUpdateTop10StaysRef = useRef(onUpdateTop10Stays);
@@ -137,10 +246,13 @@ export const NaverMap: React.FC<NaverMapProps> = ({
     let nearest10: StayItem[] = [];
     try {
       nearest10 = await fetchNearbyStays(cLat, cLon, 10, 5, controller.signal);
+      if (nearest10.length === 0) {
+        nearest10 = MOCK_STAYS;
+      }
     } catch (err) {
       if ((err as Error).name === "AbortError") return;
-      console.error("서버 인근 숙소 조회 실패:", err);
-      return;
+      // API 미구현/오프라인 시 MVP 목업 숙소 데이터로 폴백
+      nearest10 = MOCK_STAYS;
     }
 
     nearest10.forEach((s) => staysCacheRef.current.set(s.id, s));
@@ -291,14 +403,29 @@ export const NaverMap: React.FC<NaverMapProps> = ({
     }
   }, [selectedStayId]);
 
-  // 서버 최신 구름 이미지 URL 변경 시 레이어 URL 동기화
+  // 서버 최신 구름 타일(/api/assets/satellite/latest) 또는 단일 이미지 동기화
   useEffect(() => {
-    if (!cloudImageUrl) return;
-    const cloudLayer = getLayerHub().getLayer("cloud") as SingleGroundOverlayLayer | undefined;
-    if (cloudLayer && cloudLayer.url !== cloudImageUrl) {
-      cloudLayer.setUrl(cloudImageUrl, cloudBounds);
+    const cloudLayer = getLayerHub().getLayer("cloud") as DynamicTileListLayer | undefined;
+    if (!cloudLayer) return;
+
+    if (cloudTiles && cloudTiles.length > 0) {
+      cloudLayer.setTiles(
+        cloudTiles.map((t) => ({
+          key: t.assetKey,
+          url: t.url,
+          bounds: t.bounds,
+        }))
+      );
+    } else if (cloudImageUrl) {
+      cloudLayer.setTiles([
+        {
+          key: "cloud-single",
+          url: cloudImageUrl,
+          bounds: cloudBounds || { south: 20.0, north: 50.0, west: 100.0, east: 150.0 },
+        },
+      ]);
     }
-  }, [cloudImageUrl, cloudBounds, getLayerHub]);
+  }, [cloudTiles, cloudImageUrl, cloudBounds, getLayerHub]);
 
   // 지도 SDK 초기화
   useEffect(() => {
@@ -308,12 +435,25 @@ export const NaverMap: React.FC<NaverMapProps> = ({
       return;
     }
 
+    let cancelled = false;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let idleListener: any = null;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let resizeListener: any = null;
+    let initTimer: number | null = null;
+
     setLoading(true);
     setError(null);
 
     loadNaverMapScript(clientId)
       .then(() => {
-        if (!mapElementRef.current || !window.naver?.maps) return;
+        if (cancelled || !mapElementRef.current || !window.naver?.maps) return;
+
+        // 기존 인스턴스가 남아있다면 먼저 정리해 컨트롤 중복 생성 방지
+        if (mapInstanceRef.current) {
+          mapInstanceRef.current.destroy?.();
+          mapInstanceRef.current = null;
+        }
 
         // 현재 유지되고 있는 위치 및 줌 배율 적용 (초기값 또는 이전 위치)
         const center = new window.naver.maps.LatLng(
@@ -385,8 +525,9 @@ export const NaverMap: React.FC<NaverMapProps> = ({
         hub.setMap(map);
 
         // 지도 이동 완료(idle) 시 화면 중심 마커 및 모든 오버레이 레이어 뷰포트 갱신, 위치/줌 상태 저장
-        const idleListener = window.naver.maps.Event.addListener(map, "idle", () => {
+        idleListener = window.naver.maps.Event.addListener(map, "idle", () => {
           updateMarkers();
+          updateViewportAssets();
           getLayerHub().updateAllViewports();
 
           const c = map.getCenter();
@@ -398,34 +539,51 @@ export const NaverMap: React.FC<NaverMapProps> = ({
         });
 
         // 창 크기 조절 대응
-        const resizeListener = window.naver.maps.Event.addDOMListener(window, "resize", () => {
+        resizeListener = window.naver.maps.Event.addDOMListener(window, "resize", () => {
           map.autoResize();
         });
 
-        setTimeout(() => {
+        initTimer = window.setTimeout(() => {
+          if (cancelled || !mapInstanceRef.current) return;
           map.autoResize();
           updateMarkers();
+          updateViewportAssets();
           getLayerHub().updateAllViewports();
         }, 150);
 
         setLoading(false);
-
-        return () => {
-          window.naver.maps.Event.removeListener(idleListener);
-          window.naver.maps.Event.removeListener(resizeListener);
-        };
       })
       .catch((err) => {
+        if (cancelled) return;
         console.error("Naver Map init error:", err);
         setError(err.message || "지도를 불러오는 중 오류가 발생했습니다.");
         setLoading(false);
       });
 
     return () => {
+      cancelled = true;
+      if (initTimer !== null) {
+        window.clearTimeout(initTimer);
+      }
+      abortControllerRef.current?.abort();
+      layersAbortRef.current?.abort();
+      if (idleListener && window.naver?.maps) {
+        window.naver.maps.Event.removeListener(idleListener);
+      }
+      if (resizeListener && window.naver?.maps) {
+        window.naver.maps.Event.removeListener(resizeListener);
+      }
+      if (infoWindowRef.current) {
+        infoWindowRef.current.close();
+        infoWindowRef.current = null;
+      }
       markersRef.current.forEach((m) => m.setMap(null));
       markersRef.current = [];
       layerHubRef.current?.detachMap();
-      mapInstanceRef.current = null;
+      if (mapInstanceRef.current) {
+        mapInstanceRef.current.destroy?.();
+        mapInstanceRef.current = null;
+      }
     };
   }, [clientId]);
 
@@ -435,6 +593,7 @@ export const NaverMap: React.FC<NaverMapProps> = ({
     const isViirsVisible = showOverlay && (overlayType === "viirs" || overlayType === "both");
     const isNasaVisible = showOverlay && (overlayType === "nasa" || overlayType === "both");
     hub.setLayerVisibility("viirs", isViirsVisible);
+    hub.setLayerVisibility("viirs_manifest_fallback", isViirsVisible);
     hub.setLayerVisibility("nasa", isNasaVisible);
     hub.setLayerVisibility("cloud", showCloudOverlay);
   }, [showOverlay, overlayType, showCloudOverlay, getLayerHub]);
@@ -443,6 +602,7 @@ export const NaverMap: React.FC<NaverMapProps> = ({
   useEffect(() => {
     const hub = getLayerHub();
     hub.setLayerOpacity("viirs", opacity);
+    hub.setLayerOpacity("viirs_manifest_fallback", opacity);
     hub.setLayerOpacity("nasa", opacity);
   }, [opacity, getLayerHub]);
 
@@ -469,36 +629,40 @@ export const NaverMap: React.FC<NaverMapProps> = ({
     }
   }, [mapType]);
 
+  // API 키 미설정 또는 SDK 로드 실패 시 MVP 인터랙티브 개념 지도 표시
+  if (!clientId || (!loading && error)) {
+    return (
+      <MockMapCanvas
+        stays={MOCK_STAYS}
+        spots={MOCK_SPOTS}
+        showOverlay={showOverlay}
+        opacity={opacity}
+        overlayType={overlayType}
+        showCloudOverlay={showCloudOverlay}
+        cloudOpacity={cloudOpacity}
+        mapType={mapType}
+        selectedStayId={selectedStayId ?? null}
+        onSelectStay={(stay) => onSelectStay?.(stay)}
+        onSelectSpot={(spot) => onSelectSpot?.(spot)}
+      />
+    );
+  }
+
   return (
     <div className="relative w-full h-full">
       <div
         ref={mapElementRef}
         id="naver-map-container"
-        className="w-full h-full bg-slate-950"
+        className="w-full h-full bg-[#08101c]"
         style={{ width: "100%", height: "100%" }}
       />
 
       {loading && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950/80 backdrop-blur-sm z-20 text-white">
+        <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#08101c]/80 backdrop-blur-sm z-20 text-white">
           <div className="w-10 h-10 border-4 border-cyan-500/20 border-t-cyan-400 rounded-full animate-spin mb-3" />
           <p className="text-sm font-medium text-cyan-300 flex items-center gap-2">
             <Sparkles className="w-4 h-4 animate-bounce" />
             2025 광공해 및 청정 숙박 지도 로딩 중...
-          </p>
-        </div>
-      )}
-
-      {!loading && error && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950/90 backdrop-blur-md z-20 p-6 text-center text-white">
-          <div className="p-3 bg-amber-500/10 border border-amber-500/20 rounded-2xl mb-4 text-amber-400">
-            <AlertCircle className="w-8 h-8" />
-          </div>
-          <h2 className="text-lg font-bold mb-2">네이버 지도 로드 실패</h2>
-          <p className="text-sm text-gray-400 max-w-md mb-2 leading-relaxed">
-            {error}
-          </p>
-          <p className="text-xs text-gray-500">
-            <code>.env</code> 파일의 <code>VITE_NAVER_MAP_CLIENT_ID</code> 및 NCP 콘솔 Web 서비스 URL을 확인해 주세요.
           </p>
         </div>
       )}

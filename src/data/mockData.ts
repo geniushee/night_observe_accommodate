@@ -1,0 +1,257 @@
+import type { StayItem } from "../types/stay";
+import type { ObservationSpot, ObservationReview } from "../types/mvp";
+
+export interface MockStayWithMeta extends StayItem {
+  spotId: string;
+  observationNote: string;
+  mapPos: { x: number; y: number };
+}
+
+export const MOCK_SPOTS: ObservationSpot[] = [
+  {
+    id: "spot-bongpyeong",
+    name: "봉평 인근 관측 지점",
+    shortName: "봉평 관측지",
+    region: "강원 평창",
+    regionShort: "강원 · 평창",
+    description: "강원 평창 · 정확한 관측 위치와 현장 조건을 확인하세요",
+    lat: 37.618,
+    lon: 128.372,
+    bortle: 3,
+    bortleName: "Bortle 3 (청색 구역)",
+    accessInfo: {
+      nightAccess: "야간 출입 확인 필요",
+      parking: "주차 확인 필요",
+      lightCondition: "인공조명 확인 필요",
+      lastVerified: "마지막 정보 확인 기록 없음",
+    },
+    mapPos: { x: 64, y: 45 },
+  },
+  {
+    id: "spot-daegwallyeong",
+    name: "대관령 능선 관측 포인트",
+    shortName: "대관령 관측지",
+    region: "강원 평창",
+    regionShort: "강원 · 평창",
+    description: "강원 평창 · 시야가 트인 고지대 능선 관측지",
+    lat: 37.685,
+    lon: 128.721,
+    bortle: 3,
+    bortleName: "Bortle 3 (청색 구역)",
+    accessInfo: {
+      nightAccess: "일몰 후 차량 통제 구간 확인 필요",
+      parking: "임시 공터 주차 가능",
+      lightCondition: "인근 가로등 적음",
+      lastVerified: "2026.11.15 확인",
+    },
+    mapPos: { x: 74, y: 36 },
+  },
+  {
+    id: "spot-anbandegi",
+    name: "안반데기 멍에전망대",
+    shortName: "안반데기 관측지",
+    region: "강원 강릉",
+    regionShort: "강원 · 강릉",
+    description: "강원 강릉 · 해발 1,100m 고랭지 은하수 명소",
+    lat: 37.624,
+    lon: 128.742,
+    bortle: 2,
+    bortleName: "Bortle 2 (어두운 밤하늘)",
+    accessInfo: {
+      nightAccess: "상시 개방 (동절기 결빙 주의)",
+      parking: "전망대 주차장 이용 가능",
+      lightCondition: "농가 조명 일부 있음",
+      lastVerified: "2026.11.18 확인",
+    },
+    mapPos: { x: 79, y: 49 },
+  },
+];
+
+export const MOCK_STAYS: MockStayWithMeta[] = [
+  {
+    id: "stay-kungkungso",
+    title: "쿵쿵소 캠핑장",
+    addr1: "강원특별자치도 평창군 봉평면 덕거리",
+    addr2: "",
+    tel: "033-336-0001",
+    firstimage: "",
+    lat: 37.602,
+    lon: 128.342,
+    lpValue: 0.42,
+    bortle: 3,
+    bortleName: "Bortle 3 (청색)",
+    regionTag: "봉평",
+    areacode: "32",
+    sigungucode: "15",
+    distanceKm: 11.4,
+    spotId: "spot-bongpyeong",
+    observationNote: "관측 위치 확인 필요",
+    mapPos: { x: 50, y: 50 },
+  },
+  {
+    id: "stay-magari",
+    title: "마가리캠핑장",
+    addr1: "강원특별자치도 평창군 봉평면 흥정계곡길",
+    addr2: "",
+    tel: "033-336-0002",
+    firstimage: "",
+    lat: 37.638,
+    lon: 128.356,
+    lpValue: 0.48,
+    bortle: 3,
+    bortleName: "Bortle 3 (청색)",
+    regionTag: "봉평",
+    areacode: "32",
+    sigungucode: "15",
+    distanceKm: 11.7,
+    spotId: "spot-bongpyeong",
+    observationNote: "관측 위치 확인 필요",
+    mapPos: { x: 59, y: 59 },
+  },
+  {
+    id: "stay-heungjeong",
+    title: "흥정계곡409",
+    addr1: "강원특별자치도 평창군 봉평면 흥정계곡4길",
+    addr2: "",
+    tel: "033-336-0003",
+    firstimage: "",
+    lat: 37.651,
+    lon: 128.334,
+    lpValue: 0.51,
+    bortle: 4,
+    bortleName: "Bortle 4 (녹색)",
+    regionTag: "봉평",
+    areacode: "32",
+    sigungucode: "15",
+    distanceKm: 11.9,
+    spotId: "spot-bongpyeong",
+    observationNote: "관측 위치 확인 필요",
+    mapPos: { x: 45, y: 63 },
+  },
+];
+
+export const INITIAL_REVIEWS: ObservationReview[] = [
+  {
+    id: "rev-1",
+    spotId: "spot-bongpyeong",
+    spotName: "봉평 관측지",
+    regionShort: "평창",
+    mode: "detailed",
+    title: "구름 사이로 별이 쏟아지던 밤",
+    summary: "구름이 갠 뒤 별자리를 볼 수 있었어요.",
+    contentBlocks: [
+      {
+        type: "text",
+        value: "밤 10시쯤, 구름이 걷히고 별이 보이기 시작했어요. 서쪽 지평선 근처에는 약한 빛번짐이 있었지만 천정 방향은 아주 맑았습니다.",
+      },
+    ],
+    observedAt: "2026.11.21 22:10 KST",
+    shortDate: "11.21",
+    observationType: "맨눈 관측",
+    fieldMemo: "주변 조명 위치에 따라 시야가 달라졌어요.",
+    imageUrl: "",
+    isExample: true,
+    isMine: true,
+    weatherMeta: {
+      cloudStatus: "구름 18% · 천리안 2A",
+      lightPollution: "Bortle 3 · 청색 구역",
+      temperature: "기온 2°C · 습도 54%",
+    },
+  },
+  {
+    id: "rev-2",
+    spotId: "spot-bongpyeong",
+    spotName: "봉평 관측지",
+    regionShort: "평창",
+    mode: "quick",
+    title: "달빛 아래 걸었던 길",
+    summary: "초승달이 진 뒤 오리온자리가 선명하게 올라왔어요.",
+    observedAt: "2026.11.08 23:20 KST",
+    shortDate: "11.08",
+    observationType: "맨눈 관측",
+    fieldMemo: "바람이 조금 차가워 겉옷이 꼭 필요했어요.",
+    imageUrl: "",
+    isMine: true,
+    weatherMeta: {
+      cloudStatus: "구름 10% · 천리안 2A",
+      lightPollution: "Bortle 3 · 청색 구역",
+      temperature: "기온 4°C · 습도 48%",
+    },
+  },
+  {
+    id: "rev-3",
+    spotId: "spot-bongpyeong",
+    spotName: "봉평 관측지",
+    regionShort: "평창",
+    mode: "quick",
+    title: "마당에서 올려다본 밤하늘",
+    summary: "숙소 불을 잠시 끄고 올려다보니 생각보다 별이 많았어요.",
+    observedAt: "2026.10.31 21:45 KST",
+    shortDate: "10.31",
+    observationType: "맨눈 관측",
+    fieldMemo: "데크 조명을 끄면 시야 적응이 훨씬 빨라요.",
+    imageUrl: "",
+    isMine: true,
+    weatherMeta: {
+      cloudStatus: "미확인",
+      lightPollution: "Bortle 3 · 청색 구역",
+      temperature: "미확인",
+    },
+  },
+];
+
+export const GUIDE_SECTIONS = {
+  tips: [
+    {
+      title: "현장 조명 확인",
+      desc: "숙소 데크등, 가로등, 비닐하우스 조명이 시야에 직접 들어오지 않는 방향을 먼저 찾으세요.",
+    },
+    {
+      title: "열린 시야 확보",
+      desc: "계곡 깊은 곳보다 남쪽·동쪽 지평선이 20° 이상 트인 곳이 계절별 별자리 관측에 유리합니다.",
+    },
+    {
+      title: "야간 접근과 안전",
+      desc: "낮에 미리 주차 공간과 진입로를 확인하고, 야간 이동 시에는 적색 랜턴을 사용해 암순응을 유지하세요.",
+    },
+  ],
+  constellations: [
+    {
+      season: "봄",
+      targets: "사자자리 · 목동자리 · 처녀자리",
+      note: "은하수 대신 밝은 1등성(아르크투루스, 스피카)과 봄의 대곡선을 찾기 좋습니다.",
+    },
+    {
+      season: "여름",
+      targets: "은하수 중심부 · 백조자리 · 거문고자리 · 전갈자리",
+      note: "남쪽 하늘이 어두운 Bortle 3 이하 지역에서 가장 화려한 은하수를 볼 수 있습니다.",
+    },
+    {
+      season: "가을",
+      targets: "안드로메다 은하(M31) · 페가수스자리 · 카시오페이아자리",
+      note: "대기가 맑아져 맨눈으로도 안드로메다 은하의 흐릿한 빛을 확인할 수 있습니다.",
+    },
+    {
+      season: "겨울",
+      targets: "오리온자리 · 플레이아데스 성단(M45) · 큰개자리(시리우스)",
+      note: "1등성이 가장 많아 도심 외곽에서도 또렷한 별자리를 감상하기 좋습니다.",
+    },
+  ],
+  articles: [
+    {
+      source: "현장 가이드",
+      title: "평창 봉평·대관령 밤하늘 관측 전 체크리스트 5가지",
+      summary: "천리안 2A 위성 구름 영상 보는 법과 달 위상 확인 요령 정리",
+    },
+    {
+      source: "관측 기록 노트",
+      title: "스마트폰으로 은하수 남기는 기본 설정 (ISO · 노출 시간)",
+      summary: "삼각대만 있으면 가능한 야간 모드·프로 모드 촬영 팁",
+    },
+    {
+      source: "캠핑 · 숙소 팁",
+      title: "숙소 마당 관측 vs 인근 관측지 이동, 언제 어떻게 고를까?",
+      summary: "가족 여행과 본격 별 촬영 여행의 동선 선택 기준",
+    },
+  ],
+};

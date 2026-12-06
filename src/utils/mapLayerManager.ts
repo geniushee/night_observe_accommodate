@@ -172,9 +172,9 @@ export class TiledGroundOverlayLayer implements MapLayer {
     if (!this.manifest) {
       try {
         const res = await fetch(this.manifestUrl);
+        if (!res.ok) return;
         this.manifest = await res.json();
-      } catch (err) {
-        console.error(`[TiledGroundOverlayLayer] 매니페스트 로드 실패 (${this.manifestUrl}):`, err);
+      } catch {
         return;
       }
     }
@@ -295,6 +295,125 @@ export class TiledGroundOverlayLayer implements MapLayer {
     });
     this.tileCache.clear();
     this.manifest = null;
+    this.map = null;
+  }
+}
+
+export interface DynamicTileDescriptor {
+  key: string;
+  url: string;
+  bounds: LayerBounds;
+}
+
+/**
+ * 2-1. API 응답 타일 배열 기반 동적 오버레이 레이어 관리 클래스
+ * (/api/assets/light-pollution/tiles, /api/assets/viirs/latest, /api/assets/satellite/latest 공용)
+ */
+export class DynamicTileListLayer implements MapLayer {
+  id: string;
+  name: string;
+  visible: boolean;
+  opacity: number;
+  private tiles: DynamicTileDescriptor[] = [];
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private overlayCache: Map<string, any> = new Map();
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private map: any = null;
+
+  constructor(options: {
+    id: string;
+    name: string;
+    visible?: boolean;
+    opacity?: number;
+  }) {
+    this.id = options.id;
+    this.name = options.name;
+    this.visible = options.visible ?? false;
+    this.opacity = options.opacity ?? 0.85;
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  init(map: any) {
+    this.map = map;
+    this.syncOverlays();
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  updateViewport(map: any) {
+    if (map) this.map = map;
+    this.syncOverlays();
+  }
+
+  setTiles(tiles: DynamicTileDescriptor[]) {
+    this.tiles = tiles;
+    this.syncOverlays();
+  }
+
+  private syncOverlays() {
+    if (!this.map || !window.naver?.maps) return;
+
+    if (!this.visible) {
+      this.overlayCache.forEach((overlay) => {
+        if (overlay.getMap() !== null) overlay.setMap(null);
+      });
+      return;
+    }
+
+    const activeKeys = new Set<string>();
+
+    this.tiles.forEach((tile) => {
+      if (!tile.url) return;
+      const cacheKey = `${tile.key}::${tile.url}`;
+      activeKeys.add(cacheKey);
+
+      let overlay = this.overlayCache.get(cacheKey);
+      if (!overlay) {
+        const latLngBounds = new window.naver.maps.LatLngBounds(
+          new window.naver.maps.LatLng(tile.bounds.south, tile.bounds.west),
+          new window.naver.maps.LatLng(tile.bounds.north, tile.bounds.east)
+        );
+        overlay = new window.naver.maps.GroundOverlay(tile.url, latLngBounds, {
+          opacity: this.opacity,
+          clickable: false,
+        });
+        this.overlayCache.set(cacheKey, overlay);
+      }
+
+      overlay.setOpacity(this.opacity);
+      if (overlay.getMap() !== this.map) {
+        overlay.setMap(this.map);
+      }
+    });
+
+    // 현재 타일 목록에 없는 오버레이는 지도에서 제거하고 캐시 정리
+    this.overlayCache.forEach((overlay, key) => {
+      if (!activeKeys.has(key)) {
+        overlay.setMap(null);
+        this.overlayCache.delete(key);
+      }
+    });
+  }
+
+  setOpacity(opacity: number) {
+    this.opacity = opacity;
+    this.overlayCache.forEach((overlay) => {
+      overlay.setOpacity(opacity);
+    });
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  setVisible(visible: boolean, map?: any) {
+    this.visible = visible;
+    if (map !== undefined) this.map = map;
+    this.syncOverlays();
+  }
+
+  destroy() {
+    this.overlayCache.forEach((overlay) => {
+      overlay.setMap(null);
+    });
+    this.overlayCache.clear();
+    this.tiles = [];
     this.map = null;
   }
 }
