@@ -8,15 +8,29 @@ import type {
 } from "../types/stay";
 import type { LayerBounds } from "./mapLayerManager";
 
-export const API_BASE_URL = (
-  import.meta.env.VITE_API_BASE_URL ||
-  import.meta.env.VITE_SATELLITE_API_BASE_URL ||
-  "http://localhost:8000"
-).replace(/\/$/, "");
+function normalizeBaseUrl(raw?: string): string {
+  return (raw || "").trim().replace(/\/+$/, "");
+}
 
-export const SATELLITE_API_BASE_URL = (
-  import.meta.env.VITE_SATELLITE_API_BASE_URL || API_BASE_URL
-).replace(/\/$/, "");
+/**
+ * 백엔드 API 기본 주소
+ * - Vercel 환경변수 `VITE_API_BASE_URL` 변경 후 재배포(Redeploy)하면 즉시 반영됩니다.
+ * - 예: https://reporters-elegant-outlets-event.trycloudflare.com
+ */
+export const API_BASE_URL =
+  normalizeBaseUrl(import.meta.env.VITE_API_BASE_URL) ||
+  normalizeBaseUrl(import.meta.env.VITE_SATELLITE_API_BASE_URL) ||
+  "http://localhost:8000";
+
+export const SATELLITE_API_BASE_URL =
+  normalizeBaseUrl(import.meta.env.VITE_SATELLITE_API_BASE_URL) || API_BASE_URL;
+
+/**
+ * 오브젝트 스토리지 기본 주소 (기본값: `${API_BASE_URL}/s3`)
+ * - 별도 스토리지 도메인을 쓸 때만 `VITE_STORAGE_BASE_URL` 지정
+ */
+export const STORAGE_BASE_URL =
+  normalizeBaseUrl(import.meta.env.VITE_STORAGE_BASE_URL) || `${API_BASE_URL}/s3`;
 
 export interface BboxQuery {
   south?: number;
@@ -136,11 +150,41 @@ export function formatUtcToKst(isoStr: string): string {
   return `${yyyy}-${mm}-${dd} ${hh}:${min} KST`;
 }
 
-function resolveAssetUrl(pathOrUrl: string, baseUrl = API_BASE_URL): string {
+/**
+ * 백엔드가 반환한 오브젝트 스토리지 URL을 현재 배포 환경의 `/s3` 경로로 정규화
+ * - 예: `http://localhost:9000/starlight-public/nasa/...` -> `${STORAGE_BASE_URL}/starlight-public/nasa/...`
+ * - 예: `/s3/starlight-public/...` -> `${API_BASE_URL}/s3/starlight-public/...`
+ */
+export function resolveAssetUrl(pathOrUrl: string, baseUrl = API_BASE_URL): string {
   if (!pathOrUrl) return "";
+
   if (pathOrUrl.startsWith("http://") || pathOrUrl.startsWith("https://")) {
-    return pathOrUrl;
+    try {
+      const parsed = new URL(pathOrUrl);
+      const isInternalStorageHost =
+        parsed.port === "9000" ||
+        parsed.hostname === "localhost" ||
+        parsed.hostname === "127.0.0.1" ||
+        parsed.hostname === "minio";
+
+      if (isInternalStorageHost) {
+        const cleanPath = parsed.pathname.replace(/^\/+/, "");
+        // 이미 /s3/... 형태이면 API_BASE_URL 기준으로, 아니면 STORAGE_BASE_URL(/s3) 기준으로 변환
+        if (cleanPath.startsWith("s3/")) {
+          return `${baseUrl}/${cleanPath}${parsed.search}`;
+        }
+        return `${STORAGE_BASE_URL}/${cleanPath}${parsed.search}`;
+      }
+      return pathOrUrl;
+    } catch {
+      return pathOrUrl;
+    }
   }
+
+  if (pathOrUrl.startsWith("/s3/")) {
+    return `${baseUrl}${pathOrUrl}`;
+  }
+
   return `${baseUrl}${pathOrUrl.startsWith("/") ? "" : "/"}${pathOrUrl}`;
 }
 
@@ -572,5 +616,167 @@ export async function deleteStayReview(
   if (!res.ok) {
     throw new Error(`숙소 후기 삭제 API 응답 오류 (${res.status})`);
   }
+  return res.json();
+}
+
+/* ===========================
+ * 관측 기록 API (/api/observations*)
+ * =========================== */
+
+export interface ObservationCreateRequest {
+  stayId?: number | null;
+  title: string;
+  content?: string;
+  tags?: string[];
+  equipmentInfo?: string | null;
+  status?: "DRAFT" | "PUBLISHED";
+  locationName?: string | null;
+  lat?: number | null;
+  lon?: number | null;
+  regionTag?: string | null;
+  observedStartAt: string;
+  observedEndAt: string;
+  skyClarityScore?: number | null;
+  bortleSnapshot?: number | null;
+  autoLinkClouds?: boolean;
+  cloudArea?: string | null;
+}
+
+export type ObservationUpdateRequest = Partial<
+  Omit<ObservationCreateRequest, "autoLinkClouds" | "cloudArea">
+> & {
+  autoSyncClouds?: boolean;
+};
+
+/** GET /api/observations */
+export async function fetchObservations(
+  options: {
+    status?: "DRAFT" | "PUBLISHED";
+    stayId?: number;
+    regionTag?: string;
+    q?: string;
+    limit?: number;
+    offset?: number;
+  } = {},
+  signal?: AbortSignal
+): Promise<Record<string, unknown>> {
+  const params = new URLSearchParams();
+  if (options.status) params.set("status", options.status);
+  if (options.stayId !== undefined) params.set("stay_id", String(options.stayId));
+  if (options.regionTag) params.set("region_tag", options.regionTag);
+  if (options.q) params.set("q", options.q);
+  if (options.limit !== undefined) params.set("limit", String(options.limit));
+  if (options.offset !== undefined) params.set("offset", String(options.offset));
+
+  const qs = params.toString();
+  const res = await fetch(`${API_BASE_URL}/api/observations${qs ? `?${qs}` : ""}`, { signal });
+  if (!res.ok) throw new Error(`관측 기록 목록 조회 실패 (${res.status})`);
+  return res.json();
+}
+
+/** POST /api/observations */
+export async function createObservation(
+  payload: ObservationCreateRequest,
+  signal?: AbortSignal
+): Promise<Record<string, unknown>> {
+  const res = await fetch(`${API_BASE_URL}/api/observations`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  if (!res.ok) throw new Error(`관측 기록 등록 실패 (${res.status})`);
+  return res.json();
+}
+
+/** GET /api/observations/{log_id} */
+export async function fetchObservationDetail(
+  logId: number,
+  signal?: AbortSignal
+): Promise<Record<string, unknown>> {
+  const res = await fetch(`${API_BASE_URL}/api/observations/${logId}`, { signal });
+  if (!res.ok) throw new Error(`관측 기록 상세 조회 실패 (${res.status})`);
+  return res.json();
+}
+
+/** PATCH /api/observations/{log_id} */
+export async function updateObservation(
+  logId: number,
+  payload: ObservationUpdateRequest,
+  signal?: AbortSignal
+): Promise<Record<string, unknown>> {
+  const res = await fetch(`${API_BASE_URL}/api/observations/${logId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  if (!res.ok) throw new Error(`관측 기록 수정 실패 (${res.status})`);
+  return res.json();
+}
+
+/** DELETE /api/observations/{log_id} */
+export async function deleteObservation(
+  logId: number,
+  signal?: AbortSignal
+): Promise<Record<string, unknown>> {
+  const res = await fetch(`${API_BASE_URL}/api/observations/${logId}`, {
+    method: "DELETE",
+    signal,
+  });
+  if (!res.ok) throw new Error(`관측 기록 삭제 실패 (${res.status})`);
+  return res.json();
+}
+
+/** POST /api/observations/{log_id}/media */
+export async function uploadObservationMedia(
+  logId: number,
+  file: File,
+  signal?: AbortSignal
+): Promise<Record<string, unknown>> {
+  const form = new FormData();
+  form.append("file", file);
+  const res = await fetch(`${API_BASE_URL}/api/observations/${logId}/media`, {
+    method: "POST",
+    body: form,
+    signal,
+  });
+  if (!res.ok) throw new Error(`관측 사진 업로드 실패 (${res.status})`);
+  const data = await res.json();
+  if (typeof data?.url === "string") {
+    data.url = resolveAssetUrl(data.url);
+  }
+  return data;
+}
+
+/** DELETE /api/observations/{log_id}/media/{media_id} */
+export async function deleteObservationMedia(
+  logId: number,
+  mediaId: number,
+  signal?: AbortSignal
+): Promise<Record<string, unknown>> {
+  const res = await fetch(`${API_BASE_URL}/api/observations/${logId}/media/${mediaId}`, {
+    method: "DELETE",
+    signal,
+  });
+  if (!res.ok) throw new Error(`관측 사진 삭제 실패 (${res.status})`);
+  return res.json();
+}
+
+/** POST /api/observations/{log_id}/clouds/sync */
+export async function syncObservationClouds(
+  logId: number,
+  area = "ea",
+  signal?: AbortSignal
+): Promise<Record<string, unknown>> {
+  const params = new URLSearchParams({ area });
+  const res = await fetch(
+    `${API_BASE_URL}/api/observations/${logId}/clouds/sync?${params.toString()}`,
+    {
+      method: "POST",
+      signal,
+    }
+  );
+  if (!res.ok) throw new Error(`관측 구름 동기화 실패 (${res.status})`);
   return res.json();
 }
