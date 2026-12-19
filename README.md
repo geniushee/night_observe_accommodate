@@ -15,3 +15,11 @@
 ## 📁 문서
 * [Plan (개발 계획서)](document/plan.md)
 * [Decision (기술 의사결정 기록서)](document/decision.md)
+
+---
+
+## 🌐 배포 및 도메인 설정
+* **프론트엔드 (Vercel):** `https://starlight.mongku.party`
+* **백엔드 API:** `https://api.mongku.party`
+* **Vercel 환경변수:** `VITE_API_BASE_URL=https://api.mongku.party` (프로덕션 빌드 기본값: `https://api.mongku.party`, 필요 시 재정의), `VITE_NAVER_MAP_CLIENT_ID`
+* **네이버 클라우드 플랫폼(NCP) 콘솔:** Maps API Web 서비스 URL에 `https://starlight.mongku.party` 등록 필요

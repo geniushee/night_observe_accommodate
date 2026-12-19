@@ -12,15 +12,19 @@ function normalizeBaseUrl(raw?: string): string {
   return (raw || "").trim().replace(/\/+$/, "");
 }
 
+const DEFAULT_API_BASE_URL = import.meta.env.PROD
+  ? "https://api.mongku.party"
+  : "http://localhost:8000";
+
 /**
  * 백엔드 API 기본 주소
- * - Vercel 환경변수 `VITE_API_BASE_URL` 변경 후 재배포(Redeploy)하면 즉시 반영됩니다.
- * - 예: https://reporters-elegant-outlets-event.trycloudflare.com
+ * - `VITE_API_BASE_URL` (또는 `VITE_SATELLITE_API_BASE_URL`) 환경변수로 재정의할 수 있습니다.
+ * - 프로덕션 빌드(`https://starlight.mongku.party`) 기본값은 `https://api.mongku.party`, 로컬 개발 기본값은 `http://localhost:8000`입니다.
  */
 export const API_BASE_URL =
   normalizeBaseUrl(import.meta.env.VITE_API_BASE_URL) ||
   normalizeBaseUrl(import.meta.env.VITE_SATELLITE_API_BASE_URL) ||
-  "http://localhost:8000";
+  DEFAULT_API_BASE_URL;
 
 export const SATELLITE_API_BASE_URL =
   normalizeBaseUrl(import.meta.env.VITE_SATELLITE_API_BASE_URL) || API_BASE_URL;
