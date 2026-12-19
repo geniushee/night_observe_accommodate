@@ -1,43 +1,23 @@
 import React from "react";
-import type { AppRoute, MockUser } from "../../types/mvp";
+import type { AppRoute, AuthUser } from "../../types/mvp";
 
 interface TopNavProps {
   route: AppRoute;
-  user: MockUser | null;
+  user: AuthUser | null;
   onNavigate: (route: AppRoute) => void;
-  onLogout?: () => void;
+  onLogout: () => void;
 }
 
-export const TopNav: React.FC<TopNavProps> = ({ route, user, onNavigate }) => {
-  const isMapSection = route === "map" || route === "area-list" || route === "stay-detail" || route === "spot-detail";
+export const TopNav: React.FC<TopNavProps> = ({ route, user, onNavigate, onLogout }) => {
+  const isMapSection =
+    route === "map" || route === "area-list" || route === "stay-detail" || route === "spot-detail";
   const isReviewSection =
     route === "review-location" || route === "review-write" || route === "review-complete";
   const isGuideSection = route === "guide";
   const isRecordsSection = route === "my-records";
+  const isProfileSection = route === "profile";
 
-  // 우측 컨텍스트 필 버튼 텍스트 (MVP 시안 기준)
-  const getRightBadge = (): { label: string; target: AppRoute; isActive: boolean } => {
-    if (!user && (route === "map" || route === "login")) {
-      return { label: "로그인", target: "login", isActive: route === "login" };
-    }
-    if (route === "stay-detail" || route === "spot-detail" || route === "area-list") {
-      return { label: "지도 탐색", target: "map", isActive: true };
-    }
-    if (isReviewSection) {
-      return { label: "후기 작성", target: "review-write", isActive: true };
-    }
-    if (isGuideSection) {
-      return { label: "가이드", target: "guide", isActive: true };
-    }
-    if (isRecordsSection) {
-      return { label: "내 계정", target: "my-records", isActive: true };
-    }
-    return { label: user ? user.name : "로그인", target: user ? "my-records" : "login", isActive: false };
-  };
-
-  const rightBadge = getRightBadge();
-
-  // 모바일에서는 자체 헤더가 있는 화면(목록/후기작성/장소선택/내기록)에서 공통 상단바 숨김
+  // 모바일에서는 자체 헤더가 있는 화면에서 공통 상단바 숨김
   const hideOnMobile =
     route === "area-list" ||
     route === "review-write" ||
@@ -59,7 +39,7 @@ export const TopNav: React.FC<TopNavProps> = ({ route, user, onNavigate }) => {
       </button>
 
       {/* 데스크톱 네비게이션 */}
-      <nav className="hidden md:flex items-center gap-6 text-[13px]">
+      <nav className="hidden md:flex items-center gap-5 text-[13px]">
         <button
           onClick={() => onNavigate("map")}
           className={`transition cursor-pointer ${
@@ -90,28 +70,49 @@ export const TopNav: React.FC<TopNavProps> = ({ route, user, onNavigate }) => {
             isRecordsSection ? "text-white font-semibold" : "text-slate-400 hover:text-slate-200"
           }`}
         >
-          {user ? "내 계정" : "내 기록"}
+          내 기록
         </button>
 
-        <button
-          onClick={() => onNavigate(rightBadge.target)}
-          className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer border ${
-            rightBadge.isActive
-              ? "bg-[#14253b] text-[#67d7f7] border-[#67d7f7]/35"
-              : "bg-[#152236] text-[#8adff9] border-white/10 hover:border-[#67d7f7]/40 hover:text-white"
-          }`}
-        >
-          {rightBadge.label}
-        </button>
+        {user ? (
+          <div className="flex items-center gap-2 pl-2 border-l border-white/10">
+            <button
+              onClick={() => onNavigate("profile")}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer border ${
+                isProfileSection
+                  ? "bg-[#14253b] text-[#67d7f7] border-[#67d7f7]/35"
+                  : "bg-[#152236] text-[#8adff9] border-white/10 hover:border-[#67d7f7]/40 hover:text-white"
+              }`}
+            >
+              {user.nickname || "프로필"}
+            </button>
+            <button
+              onClick={onLogout}
+              className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-400 hover:text-white bg-[#111b2a] hover:bg-[#19273c] border border-white/[0.08] transition cursor-pointer"
+            >
+              로그아웃
+            </button>
+          </div>
+        ) : (
+          <button
+            onClick={() => onNavigate("login")}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer border ${
+              route === "login"
+                ? "bg-[#14253b] text-[#67d7f7] border-[#67d7f7]/35"
+                : "bg-[#152236] text-[#8adff9] border-white/10 hover:border-[#67d7f7]/40 hover:text-white"
+            }`}
+          >
+            로그인
+          </button>
+        )}
       </nav>
 
-      {/* 모바일 우측 로그인 / 계정 버튼 */}
+      {/* 모바일 우측 로그인 / 프로필 버튼 */}
       <div className="flex md:hidden items-center gap-2">
         <button
-          onClick={() => onNavigate(user ? "my-records" : "login")}
-          className="px-3 py-1.5 rounded-lg text-xs font-medium bg-[#142033] text-slate-200 border border-white/10 hover:border-[#67d7f7]/40 transition cursor-pointer"
+          onClick={() => onNavigate(user ? "profile" : "login")}
+          className="px-3 py-1.5 rounded-lg text-xs font-medium bg-[#142033] text-slate-200 border border-white/10 hover:border-[#67d7f7]/40 transition cursor-pointer max-w-[140px] truncate"
         >
-          {user ? user.name : "로그인"}
+          {user ? user.nickname || "내 프로필" : "로그인"}
         </button>
       </div>
     </header>

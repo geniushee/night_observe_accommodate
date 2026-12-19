@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 import { Analytics } from "@vercel/analytics/react";
 import { NaverMap } from "./components/Map/NaverMap";
 import { MapControls } from "./components/Map/MapControls";
@@ -10,62 +10,240 @@ import { AreaListPage } from "./components/Pages/AreaListPage";
 import { StayDetailPage } from "./components/Pages/StayDetailPage";
 import { SpotDetailPage } from "./components/Pages/SpotDetailPage";
 import { LoginPage } from "./components/Pages/LoginPage";
+import { ProfilePage } from "./components/Pages/ProfilePage";
 import { ReviewLocationPage } from "./components/Pages/ReviewLocationPage";
 import { ReviewWritePage } from "./components/Pages/ReviewWritePage";
 import { ReviewCompletePage } from "./components/Pages/ReviewCompletePage";
 import { GuidePage } from "./components/Pages/GuidePage";
 import { MyRecordsPage } from "./components/Pages/MyRecordsPage";
 import {
+  ApiError,
+  createObservation,
+  deleteObservation,
+  deleteObservationMedia,
+  fetchMe,
+  fetchObservations,
   fetchSatelliteFrames,
   fetchSatelliteLatest,
   fetchSatelliteMeta,
   fetchStayDetail,
+  formatUtcToKst,
+  getGoogleLoginUrl,
+  getNowKstDateAndTime,
+  isoToKstDateAndTime,
+  kstDateTimeToIso,
+  logoutAll,
+  logoutCurrent,
+  sendSessionHeartbeat,
+  setAuthSessionLostHandler,
+  updateObservation,
+  uploadObservationMedia,
   type AssetTileItem,
   type SatelliteFrame,
 } from "./utils/api";
 import type { LayerBounds } from "./utils/mapLayerManager";
+import { renderSimpleMarkdown } from "./utils/markdownLite";
 import type { StayItem } from "./types/stay";
-import type {
-  AppRoute,
-  AreaTab,
-  MockUser,
-  ObservationReview,
-  ObservationSpot,
-  ReviewDraft,
-} from "./types/mvp";
 import {
-  INITIAL_REVIEWS,
-  MOCK_SPOTS,
-  MOCK_STAYS,
-} from "./data/mockData";
+  OBSERVATION_CATEGORY_LABELS,
+  type AppRoute,
+  type AreaTab,
+  type AuthSessionInfo,
+  type AuthUser,
+  type ObservationItem,
+  type ObservationSpot,
+  type ReviewDraft,
+  type UserBlog,
+} from "./types/mvp";
+import { MOCK_SPOTS, MOCK_STAYS } from "./data/mockData";
+import { ExternalLink, X } from "lucide-react";
 
-function createInitialDraft(spot: ObservationSpot): ReviewDraft {
+const DRAFT_STORAGE_KEY = "starlight_review_draft_v2";
+const HEARTBEAT_MIN_INTERVAL_MS = 5 * 60 * 1000;
+
+function routeToPath(route: AppRoute): string {
+  switch (route) {
+    case "map":
+      return "/";
+    default:
+      return `/${route}`;
+  }
+}
+
+function pathToRoute(pathOrNext: string | null): AppRoute | null {
+  if (!pathOrNext) return null;
+  const clean = pathOrNext.split("?")[0].replace(/^\/+|\/+$/g, "");
+  if (!clean || clean === "map") return "map";
+  const valid: AppRoute[] = [
+    "map",
+    "area-list",
+    "stay-detail",
+    "spot-detail",
+    "login",
+    "profile",
+    "review-location",
+    "review-write",
+    "review-complete",
+    "guide",
+    "my-records",
+  ];
+  return valid.includes(clean as AppRoute) ? (clean as AppRoute) : null;
+}
+
+function createFreshDraft(preset?: Partial<ReviewDraft>): ReviewDraft {
+  const nowKst = getNowKstDateAndTime();
   return {
-    mode: "quick",
-    locationMode: "spot",
-    spotId: spot.id,
-    spotName: spot.name,
-    regionShort: spot.regionShort,
-    lat: spot.lat,
-    lon: spot.lon,
-    mapPos: spot.mapPos,
-    date: "2026.11.21",
-    time: "22:10",
+    editingLogId: null,
     title: "",
-    oneLine: "",
-    bodyText: "",
-    imageUrl: "",
-    extraBlocks: [],
+    content: "",
+    category: "general",
+    observedStartDate: nowKst.date,
+    observedStartTime: nowKst.time,
+    observedEndDate: "",
+    observedEndTime: "",
+    hasLocation: false,
+    locationMode: "coordinate",
+    spotId: MOCK_SPOTS[0].id,
+    locationName: "",
+    regionShort: "",
+    lat: null,
+    lon: null,
+    stayId: null,
+    stayTitle: undefined,
+    sourceBlogId: null,
+    externalUrl: "",
+    tagsText: "",
+    equipmentInfo: "",
+    skyClarityScore: null,
+    pendingFiles: [],
+    existingMedia: [],
+    removedMediaIds: [],
+    coverIndex: 0,
+    hadUnsavedPhotosBeforeAuth: false,
+    ...preset,
   };
+}
+
+function loadSavedDraft(): ReviewDraft | null {
+  try {
+    const raw = window.localStorage.getItem(DRAFT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ReviewDraft>;
+    if (!parsed || typeof parsed !== "object") return null;
+    const hasContent = Boolean(
+      parsed.title?.trim() ||
+        parsed.content?.trim() ||
+        parsed.externalUrl?.trim() ||
+        parsed.locationName?.trim() ||
+        parsed.tagsText?.trim() ||
+        parsed.hadUnsavedPhotosBeforeAuth
+    );
+    if (!hasContent) return null;
+    return createFreshDraft({
+      ...parsed,
+      pendingFiles: [],
+      existingMedia: Array.isArray(parsed.existingMedia) ? parsed.existingMedia : [],
+      removedMediaIds: Array.isArray(parsed.removedMediaIds) ? parsed.removedMediaIds : [],
+      coverIndex: 0,
+    });
+  } catch {
+    return null;
+  }
+}
+
+function persistDraftToStorage(draft: ReviewDraft, markLostPhotos = false) {
+  try {
+    const hasAnyInput = Boolean(
+      draft.title.trim() ||
+        draft.content.trim() ||
+        draft.externalUrl.trim() ||
+        draft.locationName.trim() ||
+        draft.tagsText.trim() ||
+        draft.equipmentInfo.trim() ||
+        draft.pendingFiles.length > 0 ||
+        draft.hadUnsavedPhotosBeforeAuth
+    );
+    if (!hasAnyInput) {
+      window.localStorage.removeItem(DRAFT_STORAGE_KEY);
+      return;
+    }
+    const serializable = {
+      editingLogId: draft.editingLogId ?? null,
+      title: draft.title,
+      content: draft.content,
+      category: draft.category,
+      observedStartDate: draft.observedStartDate,
+      observedStartTime: draft.observedStartTime,
+      observedEndDate: draft.observedEndDate,
+      observedEndTime: draft.observedEndTime,
+      hasLocation: draft.hasLocation,
+      locationMode: draft.locationMode,
+      spotId: draft.spotId,
+      locationName: draft.locationName,
+      regionShort: draft.regionShort,
+      lat: draft.lat,
+      lon: draft.lon,
+      stayId: draft.stayId,
+      stayTitle: draft.stayTitle,
+      sourceBlogId: draft.sourceBlogId,
+      externalUrl: draft.externalUrl,
+      tagsText: draft.tagsText,
+      equipmentInfo: draft.equipmentInfo,
+      skyClarityScore: draft.skyClarityScore,
+      existingMedia: draft.existingMedia,
+      removedMediaIds: draft.removedMediaIds,
+      hadUnsavedPhotosBeforeAuth:
+        markLostPhotos ? draft.pendingFiles.length > 0 : Boolean(draft.hadUnsavedPhotosBeforeAuth),
+    };
+    window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(serializable));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function clearSavedDraft() {
+  try {
+    window.localStorage.removeItem(DRAFT_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
 }
 
 export function App() {
   const clientId = import.meta.env.VITE_NAVER_MAP_CLIENT_ID || "";
 
-  // 네비게이션 및 사용자 상태
-  const [route, setRoute] = useState<AppRoute>("map");
+  const [route, setRoute] = useState<AppRoute>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const authStatus = params.get("auth");
+    const authErrorParam = params.get("auth_error");
+    const nextParam = params.get("next");
+    if (authErrorParam || authStatus === "error") return "login";
+    if (authStatus === "ok" && nextParam) {
+      return pathToRoute(nextParam) || "map";
+    }
+    return pathToRoute(window.location.pathname) || "map";
+  });
+
+  const [authError, setAuthError] = useState<string | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const authStatus = params.get("auth");
+    const authErrorParam = params.get("auth_error");
+    if (authErrorParam) return authErrorParam;
+    if (authStatus === "error") {
+      return (
+        params.get("message") ||
+        params.get("reason") ||
+        params.get("error") ||
+        "Google 인증에 실패했습니다. 다시 시도해 주세요."
+      );
+    }
+    return null;
+  });
+
   const [returnRouteAfterLogin, setReturnRouteAfterLogin] = useState<AppRoute>("map");
-  const [user, setUser] = useState<MockUser | null>(null);
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [userBlogs, setUserBlogs] = useState<UserBlog[]>([]);
+  const [authSession, setAuthSession] = useState<AuthSessionInfo | null>(null);
 
   // 지도 레이어 상태 (MVP 기본값: VIIRS 85%, 구름 75%, 네이버 일반)
   const [showOverlay, setShowOverlay] = useState(true);
@@ -82,7 +260,7 @@ export function App() {
     }
   }, []);
 
-  // 천리안 2A 구름 레이어 (현재 시각 기준 최근 1시간 · 10분 간격 6프레임 3초 간격 재생)
+  // 천리안 2A 구름 레이어
   const [showCloudOverlay, setShowCloudOverlay] = useState(true);
   const [cloudOpacity, setCloudOpacity] = useState(0.75);
   const [cloudImageUrl, setCloudImageUrl] = useState<string>("");
@@ -105,7 +283,6 @@ export function App() {
         .sort((a, b) => new Date(a.observedAt).getTime() - new Date(b.observedAt).getTime())
         .slice(-6);
 
-      // 3초 재생 시 깜빡임 최소화를 위해 프레임 타일 이미지 사전 로드
       sorted.forEach((frame) => {
         frame.tiles.forEach((tile) => {
           if (tile.url) {
@@ -119,7 +296,6 @@ export function App() {
       setCloudFrameIndex(0);
     };
 
-    // 1) 현재 시각 기준 1시간 범위(최대 6개, 10분 간격) 조회
     fetchSatelliteFrames({
       area: "ea",
       from: oneHourAgo.toISOString(),
@@ -131,7 +307,6 @@ export function App() {
           applyFrames(res.frames);
           return;
         }
-        // 위성 수신 지연 등으로 최근 1시간 내 프레임이 비어 있으면 최신 6개 프레임으로 폴백
         return fetchSatelliteFrames({ area: "ea", limit: 6 }).then((latestRes) => {
           if (latestRes.frames.length > 0) {
             applyFrames(latestRes.frames);
@@ -139,7 +314,6 @@ export function App() {
         });
       })
       .catch(() => {
-        // frames API 실패 시 latest / meta 폴백
         fetchSatelliteLatest({ area: "ea" })
           .then((data) => {
             if (data.tiles.length > 0) setFallbackCloudTiles(data.tiles);
@@ -159,9 +333,7 @@ export function App() {
                   setFallbackCloudCoveragePct(meta.cloudCoveragePct);
                 }
               })
-              .catch(() => {
-                // 서버 미기동 상태에서는 조용히 대기
-              });
+              .catch(() => {});
           });
       });
   }, []);
@@ -172,7 +344,6 @@ export function App() {
     return () => window.clearInterval(timer);
   }, [refreshSatellite]);
 
-  // 3초 간격으로 시간순(빠른 시각 -> 최신 시각) 자동 재생
   useEffect(() => {
     if (!showCloudOverlay || !isCloudPlaying || cloudFrames.length <= 1) return;
     const interval = window.setInterval(() => {
@@ -188,52 +359,175 @@ export function App() {
     ? activeCloudFrame.cloudCoveragePct
     : fallbackCloudCoveragePct;
 
-  // 도메인 데이터 상태 (API 미구현 시 MVP 목업 사용)
+  // 도메인 데이터 상태
   const [stays, setStays] = useState<StayItem[]>(MOCK_STAYS);
-  const [reviews, setReviews] = useState<ObservationReview[]>(INITIAL_REVIEWS);
   const [selectedStay, setSelectedStay] = useState<StayItem>(MOCK_STAYS[0]);
   const [selectedSpot, setSelectedSpot] = useState<ObservationSpot>(MOCK_SPOTS[0]);
   const [areaTab, setAreaTab] = useState<AreaTab>("stays");
-  const [reviewDraft, setReviewDraft] = useState<ReviewDraft>(() =>
-    createInitialDraft(MOCK_SPOTS[0])
+
+  const [publicObservations, setPublicObservations] = useState<ObservationItem[]>([]);
+  const [myObservations, setMyObservations] = useState<ObservationItem[]>([]);
+  const [loadingMyObservations, setLoadingMyObservations] = useState(false);
+  const [myObservationsError, setMyObservationsError] = useState<string | null>(null);
+  const [previewObservation, setPreviewObservation] = useState<ObservationItem | null>(null);
+
+  const [reviewDraft, setReviewDraft] = useState<ReviewDraft>(
+    () => loadSavedDraft() || createFreshDraft()
   );
-  const [lastSubmittedSpotName, setLastSubmittedSpotName] = useState<string>(
-    MOCK_SPOTS[0].name
+  const [submittingObservation, setSubmittingObservation] = useState(false);
+  const [submitObservationError, setSubmitObservationError] = useState<string | null>(null);
+  const [lastSubmittedObservation, setLastSubmittedObservation] = useState<ObservationItem | null>(
+    null
   );
 
-  // 화면 이동 헬퍼
+  const lastHeartbeatAtRef = useRef<number>(0);
+
+  const loadPublicObservations = useCallback(async () => {
+    try {
+      const res = await fetchObservations({ status: "PUBLISHED", limit: 30 });
+      setPublicObservations(res.items);
+    } catch {
+      // 서버 미기동 시 기존 상태 유지
+    }
+  }, []);
+
+  const loadMyObservations = useCallback(async () => {
+    setLoadingMyObservations(true);
+    setMyObservationsError(null);
+    try {
+      const res = await fetchObservations({ mine: true, status: "ALL", limit: 50 });
+      setMyObservations(res.items);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setMyObservations([]);
+      } else {
+        setMyObservationsError(
+          err instanceof Error ? err.message : "내 기록을 불러오지 못했습니다."
+        );
+      }
+    } finally {
+      setLoadingMyObservations(false);
+    }
+  }, []);
+
+  // 앱 부팅 시 OAuth 리다이렉트 쿼리 정리 + 세션 복원 + 공개 기록 로드
+  useEffect(() => {
+    setAuthSessionLostHandler(() => {
+      setUser(null);
+      setUserBlogs([]);
+      setAuthSession(null);
+      setMyObservations([]);
+    });
+
+    const params = new URLSearchParams(window.location.search);
+    if (params.has("auth") || params.has("auth_error") || params.has("next")) {
+      window.history.replaceState({}, "", "/");
+    }
+
+    const controller = new AbortController();
+    fetchMe(controller.signal)
+      .then((me) => {
+        if (me.authenticated && me.user) {
+          setUser(me.user);
+          setUserBlogs(me.blogs || []);
+          setAuthSession(me.session || null);
+          lastHeartbeatAtRef.current = Date.now();
+          loadMyObservations();
+        } else {
+          setUser(null);
+          setUserBlogs([]);
+          setAuthSession(null);
+        }
+      })
+      .catch(() => {
+        setUser(null);
+        setUserBlogs([]);
+        setAuthSession(null);
+      });
+
+    loadPublicObservations();
+
+    return () => {
+      controller.abort();
+      setAuthSessionLostHandler(null);
+    };
+  }, [loadMyObservations, loadPublicObservations]);
+
+  // 탭 복귀 시 활성 세션 heartbeat (5분 스로틀)
+  useEffect(() => {
+    if (!user) return;
+    const handleVisibility = () => {
+      if (document.visibilityState !== "visible") return;
+      const now = Date.now();
+      if (now - lastHeartbeatAtRef.current < HEARTBEAT_MIN_INTERVAL_MS) return;
+      lastHeartbeatAtRef.current = now;
+      sendSessionHeartbeat().catch((err) => {
+        if (err instanceof ApiError && err.status === 401) {
+          setUser(null);
+          setUserBlogs([]);
+          setAuthSession(null);
+          setMyObservations([]);
+        }
+      });
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => document.removeEventListener("visibilitychange", handleVisibility);
+  }, [user]);
+
   const handleNavigate = useCallback((next: AppRoute) => {
     setRoute(next);
     window.scrollTo({ top: 0, behavior: "instant" });
   }, []);
 
+  const handleGoogleLogin = useCallback(() => {
+    persistDraftToStorage(reviewDraft, true);
+    const nextPath = routeToPath(returnRouteAfterLogin || "map");
+    window.location.href = getGoogleLoginUrl(nextPath);
+  }, [reviewDraft, returnRouteAfterLogin]);
+
+  const handleLogoutCurrent = useCallback(async () => {
+    try {
+      await logoutCurrent();
+    } catch {
+      // ignore network/already expired errors on logout
+    } finally {
+      setUser(null);
+      setUserBlogs([]);
+      setAuthSession(null);
+      setMyObservations([]);
+      handleNavigate("map");
+    }
+  }, [handleNavigate]);
+
+  const handleLogoutAll = useCallback(async () => {
+    try {
+      await logoutAll();
+    } catch {
+      // ignore
+    } finally {
+      setUser(null);
+      setUserBlogs([]);
+      setAuthSession(null);
+      setMyObservations([]);
+      handleNavigate("map");
+    }
+  }, [handleNavigate]);
+
   const handleOpenStayDetail = useCallback(
     (stay: StayItem) => {
       setSelectedStay(stay);
       handleNavigate("stay-detail");
-      // 백엔드 /api/stays/{stay_id} 상세 정보 동기화
       fetchStayDetail(stay.id)
         .then((detail) => {
           setSelectedStay((prev) => (prev.id === detail.id ? { ...prev, ...detail } : prev));
         })
-        .catch(() => {
-          // 목업 ID이거나 서버 미기동 시 기존 정보 유지
-        });
+        .catch(() => {});
     },
     [handleNavigate]
   );
 
   const handleOpenSpotDetail = useCallback(
     (spot: ObservationSpot) => {
-      setSelectedSpot(spot);
-      handleNavigate("spot-detail");
-    },
-    [handleNavigate]
-  );
-
-  const handleOpenReviewDetail = useCallback(
-    (review: ObservationReview) => {
-      const spot = MOCK_SPOTS.find((s) => s.id === review.spotId) || MOCK_SPOTS[0];
       setSelectedSpot(spot);
       handleNavigate("spot-detail");
     },
@@ -251,88 +545,265 @@ export function App() {
   const handleStartReviewForSpot = useCallback(
     (spot: ObservationSpot) => {
       setSelectedSpot(spot);
-      setReviewDraft(createInitialDraft(spot));
+      const nextDraft = createFreshDraft({
+        category: "observation",
+        hasLocation: true,
+        locationMode: "spot",
+        spotId: spot.id,
+        locationName: spot.name,
+        regionShort: spot.regionShort,
+        lat: spot.lat,
+        lon: spot.lon,
+      });
+      setReviewDraft(nextDraft);
+      persistDraftToStorage(nextDraft);
+      setSubmitObservationError(null);
+      handleNavigate("review-write");
+    },
+    [handleNavigate]
+  );
+
+  const handleStartReviewForStay = useCallback(
+    (stay: StayItem) => {
+      const numericStayId = /^\d+$/.test(String(stay.id)) ? Number(stay.id) : null;
+      const nextDraft = createFreshDraft({
+        category: "stay",
+        hasLocation: true,
+        locationMode: "coordinate",
+        locationName: stay.title,
+        regionShort: stay.regionTag || "",
+        lat: stay.lat,
+        lon: stay.lon,
+        stayId: numericStayId,
+        stayTitle: stay.title,
+      });
+      setReviewDraft(nextDraft);
+      persistDraftToStorage(nextDraft);
+      setSubmitObservationError(null);
+      handleNavigate("review-write");
+    },
+    [handleNavigate]
+  );
+
+  const handlePatchDraft = useCallback((patch: Partial<ReviewDraft>) => {
+    setReviewDraft((prev) => {
+      const next = { ...prev, ...patch };
+      persistDraftToStorage(next);
+      return next;
+    });
+  }, []);
+
+  const handleResetDraft = useCallback(() => {
+    setReviewDraft((prev) => {
+      prev.pendingFiles.forEach((p) => {
+        if (p.previewUrl.startsWith("blob:")) URL.revokeObjectURL(p.previewUrl);
+      });
+      return createFreshDraft();
+    });
+    clearSavedDraft();
+    setSubmitObservationError(null);
+  }, []);
+
+  const handleEditObservation = useCallback(
+    (item: ObservationItem) => {
+      const startParts = isoToKstDateAndTime(item.observedStartAt);
+      const endParts = item.observedEndAt ? isoToKstDateAndTime(item.observedEndAt) : null;
+      const hasLoc = Boolean(
+        item.locationName ||
+          (item.lat !== null && item.lat !== undefined && item.lon !== null && item.lon !== undefined)
+      );
+      const nextDraft = createFreshDraft({
+        editingLogId: item.id,
+        title: item.title,
+        content: item.content || "",
+        category: item.category || "general",
+        observedStartDate: startParts.date,
+        observedStartTime: startParts.time,
+        observedEndDate: endParts ? endParts.date : "",
+        observedEndTime: endParts ? endParts.time : "",
+        hasLocation: hasLoc,
+        locationMode: "coordinate",
+        locationName: item.locationName || "",
+        regionShort: item.regionTag || "",
+        lat: item.lat ?? null,
+        lon: item.lon ?? null,
+        stayId: item.stayId ?? null,
+        sourceBlogId: item.sourceBlogId ?? null,
+        externalUrl: item.externalUrl || "",
+        tagsText: (item.tags || []).join(", "),
+        equipmentInfo: item.equipmentInfo || "",
+        skyClarityScore: item.skyClarityScore ?? null,
+        existingMedia: item.media || [],
+        removedMediaIds: [],
+        pendingFiles: [],
+      });
+      setReviewDraft(nextDraft);
+      setSubmitObservationError(null);
+      handleNavigate("review-write");
+    },
+    [handleNavigate]
+  );
+
+  const handleSubmitObservation = useCallback(
+    async (status: "PUBLISHED" | "DRAFT") => {
+      if (submittingObservation) return;
+
       if (!user) {
+        persistDraftToStorage(reviewDraft, true);
         setReturnRouteAfterLogin("review-write");
+        setAuthError(null);
         handleNavigate("login");
         return;
       }
-      handleNavigate("review-write");
+
+      setSubmittingObservation(true);
+      setSubmitObservationError(null);
+
+      const tags = reviewDraft.tagsText
+        .split(",")
+        .map((t) => t.trim())
+        .filter(Boolean);
+
+      const observedStartAt = kstDateTimeToIso(
+        reviewDraft.observedStartDate,
+        reviewDraft.observedStartTime
+      );
+      const observedEndAt = reviewDraft.observedEndDate
+        ? kstDateTimeToIso(
+            reviewDraft.observedEndDate,
+            reviewDraft.observedEndTime || reviewDraft.observedStartTime
+          )
+        : null;
+
+      const commonPayload = {
+        stayId: reviewDraft.stayId ?? null,
+        title: reviewDraft.title.trim(),
+        content: reviewDraft.content,
+        category: reviewDraft.category,
+        sourceBlogId: reviewDraft.sourceBlogId ?? null,
+        externalUrl: reviewDraft.externalUrl.trim() || null,
+        tags,
+        equipmentInfo: reviewDraft.equipmentInfo.trim() || null,
+        status,
+        locationName: reviewDraft.hasLocation ? reviewDraft.locationName.trim() || null : null,
+        lat: reviewDraft.hasLocation ? reviewDraft.lat : null,
+        lon: reviewDraft.hasLocation ? reviewDraft.lon : null,
+        regionTag: reviewDraft.hasLocation ? reviewDraft.regionShort || null : null,
+        observedStartAt,
+        observedEndAt,
+        skyClarityScore: reviewDraft.skyClarityScore ?? null,
+      };
+
+      let savedLog: ObservationItem;
+      try {
+        if (reviewDraft.editingLogId) {
+          savedLog = await updateObservation(reviewDraft.editingLogId, commonPayload);
+        } else {
+          savedLog = await createObservation({
+            ...commonPayload,
+            autoLinkClouds: reviewDraft.hasLocation,
+          });
+        }
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          persistDraftToStorage(reviewDraft, true);
+          setUser(null);
+          setReturnRouteAfterLogin("review-write");
+          handleNavigate("login");
+          setSubmittingObservation(false);
+          return;
+        }
+        setSubmitObservationError(
+          err instanceof Error ? err.message : "글 저장 중 오류가 발생했습니다."
+        );
+        setSubmittingObservation(false);
+        return;
+      }
+
+      // 수정 시 삭제 표시된 기존 미디어 제거
+      if (reviewDraft.removedMediaIds.length > 0) {
+        for (const mediaId of reviewDraft.removedMediaIds) {
+          try {
+            await deleteObservationMedia(savedLog.id, mediaId);
+          } catch {
+            // ignore already-deleted media
+          }
+        }
+      }
+
+      // 대표 사진(coverIndex)을 먼저 업로드한 뒤 나머지 순차 업로드
+      const orderedPending = [...reviewDraft.pendingFiles];
+      if (
+        reviewDraft.coverIndex > 0 &&
+        reviewDraft.coverIndex < orderedPending.length
+      ) {
+        const [coverItem] = orderedPending.splice(reviewDraft.coverIndex, 1);
+        orderedPending.unshift(coverItem);
+      }
+
+      const uploadedMedia = [...(savedLog.media || [])];
+      const remainingPending = [...orderedPending];
+      for (const item of orderedPending) {
+        try {
+          const mediaItem = await uploadObservationMedia(savedLog.id, item.file);
+          uploadedMedia.push(mediaItem);
+          if (item.previewUrl.startsWith("blob:")) {
+            URL.revokeObjectURL(item.previewUrl);
+          }
+          const idx = remainingPending.findIndex((p) => p.id === item.id);
+          if (idx >= 0) remainingPending.splice(idx, 1);
+        } catch (err) {
+          // 본문은 저장되었으므로 중복 생성을 막기 위해 수정 모드로 전환
+          setReviewDraft((prev) => ({
+            ...prev,
+            editingLogId: savedLog.id,
+            existingMedia: uploadedMedia,
+            removedMediaIds: [],
+            pendingFiles: remainingPending,
+            coverIndex: 0,
+          }));
+          setSubmitObservationError(
+            err instanceof Error
+              ? `글은 저장되었으나 사진 업로드 중 오류가 발생했습니다: ${err.message}`
+              : "글은 저장되었으나 사진 업로드에 실패했습니다. 다시 시도해 주세요."
+          );
+          setSubmittingObservation(false);
+          loadMyObservations();
+          loadPublicObservations();
+          return;
+        }
+      }
+
+      const finalObservation: ObservationItem = {
+        ...savedLog,
+        media: uploadedMedia,
+      };
+
+      clearSavedDraft();
+      setLastSubmittedObservation(finalObservation);
+      setReviewDraft(createFreshDraft());
+      setSubmittingObservation(false);
+      await Promise.all([loadMyObservations(), loadPublicObservations()]);
+      handleNavigate("review-complete");
     },
-    [user, handleNavigate]
+    [
+      submittingObservation,
+      user,
+      reviewDraft,
+      handleNavigate,
+      loadMyObservations,
+      loadPublicObservations,
+    ]
   );
 
-  const handleLogin = useCallback(
-    (provider: "google" | "naver") => {
-      setUser({
-        id: "user-mvp-1",
-        name: provider === "naver" ? "별빛여행자" : "Starlight User",
-        provider,
-        email: provider === "naver" ? "stargazer@naver.com" : "stargazer@gmail.com",
-      });
-      handleNavigate(returnRouteAfterLogin || "map");
+  const handleDeleteObservation = useCallback(
+    async (logId: number) => {
+      await deleteObservation(logId);
+      setMyObservations((prev) => prev.filter((item) => item.id !== logId));
+      setPublicObservations((prev) => prev.filter((item) => item.id !== logId));
     },
-    [returnRouteAfterLogin, handleNavigate]
+    []
   );
-
-  const handleLogout = useCallback(() => {
-    setUser(null);
-  }, []);
-
-  const handlePatchDraft = useCallback((patch: Partial<ReviewDraft>) => {
-    setReviewDraft((prev) => ({ ...prev, ...patch }));
-  }, []);
-
-  const handleSubmitReview = useCallback(() => {
-    const isQuick = reviewDraft.mode === "quick";
-    const title = isQuick
-      ? reviewDraft.oneLine.trim() || "오늘 밤하늘 한 줄 기록"
-      : reviewDraft.title.trim() || "구름이 걷힌 뒤 만난 밤하늘";
-    const summary = isQuick
-      ? reviewDraft.oneLine.trim() || "맑은 밤하늘을 관측했어요."
-      : reviewDraft.bodyText.trim() || "밤 10시쯤, 구름이 걷히고 별이 보이기 시작했어요.";
-
-    const dateParts = reviewDraft.date.split(".");
-    const shortDate =
-      dateParts.length >= 3 ? `${dateParts[1]}.${dateParts[2]}` : "11.21";
-
-    const spot =
-      MOCK_SPOTS.find((s) => s.id === reviewDraft.spotId) || MOCK_SPOTS[0];
-
-    const newReview: ObservationReview = {
-      id: `rev-${Date.now()}`,
-      spotId: spot.id,
-      spotName: reviewDraft.spotName || spot.shortName,
-      regionShort: spot.region.split(" ").pop() || "평창",
-      mode: reviewDraft.mode,
-      title,
-      summary,
-      contentBlocks:
-        !isQuick
-          ? [
-              { type: "text", value: summary },
-              ...reviewDraft.extraBlocks.filter((b) => b.value.trim().length > 0),
-            ]
-          : undefined,
-      observedAt: `${reviewDraft.date} ${reviewDraft.time} KST`,
-      shortDate,
-      observationType: "맨눈 관측",
-      fieldMemo: isQuick ? undefined : "직접 작성한 관측 기록입니다.",
-      imageUrl: reviewDraft.imageUrl || "",
-      isMine: true,
-      weatherMeta: {
-        cloudStatus: "미확인 (API 연동 예정)",
-        lightPollution: spot.bortleName,
-        temperature: "미확인",
-      },
-    };
-
-    setReviews((prev) => [newReview, ...prev]);
-    setLastSubmittedSpotName(reviewDraft.spotName || spot.name);
-    setSelectedSpot(spot);
-    setReviewDraft(createInitialDraft(spot));
-    handleNavigate("review-complete");
-  }, [reviewDraft, handleNavigate]);
 
   const handleUpdateTop10Stays = useCallback((fetched: StayItem[]) => {
     if (fetched.length > 0) {
@@ -348,18 +819,19 @@ export function App() {
         isMapRoute ? "h-dvh overflow-hidden" : "min-h-dvh"
       } w-full bg-[#08101c] text-slate-100 flex flex-col`}
     >
-      {/* 공통 상단 헤더 */}
       <TopNav
         route={route}
         user={user}
         onNavigate={(next) => {
-          if (next === "login") setReturnRouteAfterLogin(route);
+          if (next === "login") {
+            setReturnRouteAfterLogin(route === "login" ? "map" : route);
+            setAuthError(null);
+          }
           handleNavigate(next);
         }}
-        onLogout={handleLogout}
+        onLogout={handleLogoutCurrent}
       />
 
-      {/* 메인 콘텐츠 영역 */}
       {isMapRoute ? (
         <main className="relative flex-1 min-h-0 w-full overflow-hidden">
           <div className="absolute inset-0 w-full h-full">
@@ -382,7 +854,6 @@ export function App() {
             />
           </div>
 
-          {/* 데스크톱 우측 상단 레이어 컨트롤 / 모바일 상단 컴팩트 바 */}
           <div className="md:absolute md:top-5 md:right-5 md:z-30">
             <MapControls
               showOverlay={showOverlay}
@@ -411,18 +882,16 @@ export function App() {
             />
           </div>
 
-          {/* 데스크톱 우측 하단 '이 지역 둘러보기' / 모바일 하단 플로팅 CTA 바 */}
           <div className="md:absolute md:bottom-5 md:right-5 md:z-30">
             <AreaExplorePanel
               stays={stays}
-              reviews={reviews}
+              observations={publicObservations}
               onOpenStayDetail={handleOpenStayDetail}
-              onOpenReviewDetail={handleOpenReviewDetail}
+              onOpenObservationDetail={setPreviewObservation}
               onOpenAreaList={handleOpenAreaList}
             />
           </div>
 
-          {/* 광공해 등급 범례 패널 */}
           <LegendPanel isOpen={isLegendOpen} onClose={() => setIsLegendOpen(false)} />
         </main>
       ) : (
@@ -432,9 +901,9 @@ export function App() {
               activeTab={areaTab}
               onChangeTab={setAreaTab}
               stays={stays}
-              reviews={reviews}
+              observations={publicObservations}
               onSelectStay={handleOpenStayDetail}
-              onSelectReview={handleOpenReviewDetail}
+              onSelectObservation={setPreviewObservation}
               onBackToMap={() => handleNavigate("map")}
             />
           )}
@@ -443,8 +912,15 @@ export function App() {
             <StayDetailPage
               stay={selectedStay}
               nearbySpot={MOCK_SPOTS[0]}
+              user={user}
               cloudCoveragePct={cloudCoveragePct}
               onOpenSpotDetail={handleOpenSpotDetail}
+              onWriteDetailedObservationForStay={handleStartReviewForStay}
+              onRequireLogin={() => {
+                setReturnRouteAfterLogin("stay-detail");
+                setAuthError(null);
+                handleNavigate("login");
+              }}
               onBackToMap={() => handleNavigate("map")}
             />
           )}
@@ -452,7 +928,7 @@ export function App() {
           {route === "spot-detail" && (
             <SpotDetailPage
               spot={selectedSpot}
-              reviews={reviews}
+              observations={publicObservations}
               onWriteReviewForSpot={handleStartReviewForSpot}
               onViewNearbyStays={() => handleOpenAreaList("stays")}
             />
@@ -460,8 +936,41 @@ export function App() {
 
           {route === "login" && (
             <LoginPage
-              onLogin={handleLogin}
+              authError={authError}
+              hasPendingDraft={Boolean(
+                reviewDraft.title.trim() ||
+                  reviewDraft.content.trim() ||
+                  reviewDraft.hadUnsavedPhotosBeforeAuth
+              )}
+              onGoogleLogin={handleGoogleLogin}
               onContinueWithoutLogin={() => handleNavigate("map")}
+            />
+          )}
+
+          {route === "profile" && (
+            <ProfilePage
+              user={user}
+              blogs={userBlogs}
+              currentSession={authSession}
+              onProfileUpdated={(updatedUser) => {
+                setUser(updatedUser);
+              }}
+              onBlogsUpdated={setUserBlogs}
+              onGoLogin={() => {
+                setReturnRouteAfterLogin("profile");
+                setAuthError(null);
+                handleNavigate("login");
+              }}
+              onLogoutCurrent={handleLogoutCurrent}
+              onLogoutAll={handleLogoutAll}
+              onSessionRevokedCurrent={() => {
+                setUser(null);
+                setUserBlogs([]);
+                setAuthSession(null);
+                setMyObservations([]);
+                handleNavigate("map");
+              }}
+              onBackToRecords={() => handleNavigate("my-records")}
             />
           )}
 
@@ -478,18 +987,34 @@ export function App() {
 
           {route === "review-write" && (
             <ReviewWritePage
+              clientId={clientId}
+              user={user}
+              userBlogs={userBlogs}
+              spots={MOCK_SPOTS}
+              stays={stays}
               draft={reviewDraft}
+              submitting={submittingObservation}
+              submitError={submitObservationError}
               onChangeDraft={handlePatchDraft}
-              onChangeLocation={() => handleNavigate("review-location")}
-              onSubmit={handleSubmitReview}
+              onSubmit={handleSubmitObservation}
+              onGoProfileBlogs={() => handleNavigate("profile")}
+              onCancelEdit={() => {
+                handleResetDraft();
+                handleNavigate("my-records");
+              }}
+              onResetDraft={handleResetDraft}
             />
           )}
 
           {route === "review-complete" && (
             <ReviewCompletePage
-              spotName={lastSubmittedSpotName}
-              onViewSpotReviews={() => handleNavigate("spot-detail")}
+              observation={lastSubmittedObservation}
               onViewMyRecords={() => handleNavigate("my-records")}
+              onBackToMap={() => handleNavigate("map")}
+              onWriteAnother={() => {
+                handleResetDraft();
+                handleNavigate("review-write");
+              }}
             />
           )}
 
@@ -499,23 +1024,128 @@ export function App() {
 
           {route === "my-records" && (
             <MyRecordsPage
-              reviews={reviews}
+              observations={myObservations}
+              loading={loadingMyObservations}
+              error={myObservationsError}
               user={user}
+              onRetry={loadMyObservations}
               onWriteReview={() => handleNavigate("review-write")}
+              onEditObservation={handleEditObservation}
+              onDeleteObservation={handleDeleteObservation}
               onGoLogin={() => {
                 setReturnRouteAfterLogin("my-records");
+                setAuthError(null);
                 handleNavigate("login");
               }}
-              onLogout={handleLogout}
+              onGoProfile={() => handleNavigate("profile")}
             />
           )}
         </main>
       )}
 
-      {/* 모바일 하단 탭바 */}
-      <MobileTabBar route={route} onNavigate={handleNavigate} />
+      {/* 공개 후기 상세 미리보기 모달 (지도 탐색 / 목록에서 클릭 시) */}
+      {previewObservation && (
+        <div
+          onClick={() => setPreviewObservation(null)}
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg rounded-2xl bg-[#0f1826] border border-white/12 overflow-hidden shadow-2xl max-h-[86vh] overflow-y-auto"
+          >
+            <div className="relative bg-[#0b1320]">
+              {previewObservation.media && previewObservation.media.length > 0 ? (
+                <img
+                  src={previewObservation.media[0].url}
+                  alt={previewObservation.title}
+                  className="w-full h-52 object-cover"
+                />
+              ) : (
+                <div className="h-24 flex items-center justify-center text-xs text-slate-500">
+                  첨부 사진 없음
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => setPreviewObservation(null)}
+                aria-label="모달 닫기"
+                className="absolute top-3 right-3 p-1.5 rounded-lg bg-[#0b1320]/85 text-slate-200 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3">
+              <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+                <span className="px-2 py-0.5 rounded bg-[#16273d] text-[#7be2fb] font-semibold">
+                  {previewObservation.category
+                    ? OBSERVATION_CATEGORY_LABELS[previewObservation.category]
+                    : "후기"}
+                </span>
+                <span>
+                  {previewObservation.locationName ||
+                    previewObservation.regionTag ||
+                    "자유 기록"}
+                </span>
+                <span>·</span>
+                <span>{formatUtcToKst(previewObservation.observedStartAt)}</span>
+                {previewObservation.author?.nickname && (
+                  <>
+                    <span>·</span>
+                    <span className="text-slate-200 font-medium">
+                      {previewObservation.author.nickname}
+                    </span>
+                  </>
+                )}
+              </div>
 
-      {/* Vercel Web Analytics */}
+              <h3 className="text-lg font-bold text-white">{previewObservation.title}</h3>
+
+              {previewObservation.content && renderSimpleMarkdown(previewObservation.content)}
+
+              {(previewObservation.externalUrl ||
+                (previewObservation.author?.blogs &&
+                  previewObservation.author.blogs.length > 0)) && (
+                <div className="flex flex-wrap gap-2 pt-2">
+                  {previewObservation.externalUrl && (
+                    <a
+                      href={previewObservation.externalUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#15253c] text-xs font-semibold text-[#7be2fb] border border-[#62d9f7]/30 hover:text-white"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      원문 블로그 보기
+                    </a>
+                  )}
+                  {previewObservation.author?.blogs?.map((b) => (
+                    <a
+                      key={b.id}
+                      href={b.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#142033] text-xs text-slate-300 border border-white/10 hover:text-white"
+                    >
+                      {b.label}
+                    </a>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <MobileTabBar
+        route={route}
+        onNavigate={(next) => {
+          if (next === "login") {
+            setReturnRouteAfterLogin(route === "login" ? "map" : route);
+            setAuthError(null);
+          }
+          handleNavigate(next);
+        }}
+      />
+
       <Analytics />
     </div>
   );

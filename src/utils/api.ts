@@ -4,8 +4,21 @@ import type {
   StayReviewCreateRequest,
   StayReviewItem,
   StayReviewListResponse,
+  StayReviewUpdateRequest,
   StayUpsertRequest,
 } from "../types/stay";
+import type {
+  AgeGroupOption,
+  AuthMeResponse,
+  AuthSessionInfo,
+  AuthUser,
+  GenderOption,
+  ObservationCategory,
+  ObservationItem,
+  ObservationListResponse,
+  ObservationMediaItem,
+  UserBlog,
+} from "../types/mvp";
 import type { LayerBounds } from "./mapLayerManager";
 
 function normalizeBaseUrl(raw?: string): string {
@@ -141,17 +154,215 @@ export interface SatelliteMetaResult {
   tiles?: AssetTileItem[];
 }
 
+const KST_PARTS_FORMATTER = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Seoul",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+function parseIsoDateSafe(raw: string): Date | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  // 타임존 오프셋(Z 또는 ±HH:MM)이 없는 ISO/공백 문자열은 UTC로 정규화
+  const hasOffset = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(trimmed);
+  let normalized = trimmed;
+  if (!hasOffset && /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(trimmed)) {
+    normalized = `${trimmed.replace(" ", "T")}Z`;
+  }
+  const dt = new Date(normalized);
+  return Number.isNaN(dt.getTime()) ? null : dt;
+}
+
+function extractKstParts(dt: Date): {
+  year: string;
+  month: string;
+  day: string;
+  hour: string;
+  minute: string;
+} {
+  const parts = KST_PARTS_FORMATTER.formatToParts(dt);
+  const map: Record<string, string> = {};
+  for (const p of parts) {
+    if (p.type !== "literal") map[p.type] = p.value;
+  }
+  return {
+    year: map.year || "1970",
+    month: map.month || "01",
+    day: map.day || "01",
+    hour: map.hour || "00",
+    minute: map.minute || "00",
+  };
+}
+
 export function formatUtcToKst(isoStr: string): string {
   if (!isoStr) return "";
-  const dt = new Date(isoStr);
-  if (Number.isNaN(dt.getTime())) return isoStr;
-  const kst = new Date(dt.getTime() + 9 * 60 * 60 * 1000);
-  const yyyy = kst.getUTCFullYear();
-  const mm = String(kst.getUTCMonth() + 1).padStart(2, "0");
-  const dd = String(kst.getUTCDate()).padStart(2, "0");
-  const hh = String(kst.getUTCHours()).padStart(2, "0");
-  const min = String(kst.getUTCMinutes()).padStart(2, "0");
-  return `${yyyy}-${mm}-${dd} ${hh}:${min} KST`;
+  const dt = parseIsoDateSafe(isoStr);
+  if (!dt) return isoStr;
+  const { year, month, day, hour, minute } = extractKstParts(dt);
+  return `${year}-${month}-${day} ${hour}:${minute} KST`;
+}
+
+export function getNowKstDateAndTime(): { date: string; time: string } {
+  const { year, month, day, hour, minute } = extractKstParts(new Date());
+  return {
+    date: `${year}-${month}-${day}`,
+    time: `${hour}:${minute}`,
+  };
+}
+
+export function isoToKstDateAndTime(isoStr: string): { date: string; time: string } {
+  const dt = parseIsoDateSafe(isoStr);
+  if (!dt) return getNowKstDateAndTime();
+  const { year, month, day, hour, minute } = extractKstParts(dt);
+  return {
+    date: `${year}-${month}-${day}`,
+    time: `${hour}:${minute}`,
+  };
+}
+
+export function kstDateTimeToIso(date: string, time: string): string {
+  const safeDate = date.trim();
+  const safeTime = (time.trim() || "00:00").slice(0, 5);
+  return `${safeDate}T${safeTime}:00+09:00`;
+}
+
+/* ===========================
+ * 공통 인증/세션 Fetch (Single-flight Refresh)
+ * =========================== */
+
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+let onAuthSessionLost: (() => void) | null = null;
+export function setAuthSessionLostHandler(handler: (() => void) | null) {
+  onAuthSessionLost = handler;
+}
+
+let refreshPromise: Promise<boolean> | null = null;
+
+export async function refreshAuthSession(): Promise<boolean> {
+  if (refreshPromise) return refreshPromise;
+  refreshPromise = (async () => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/auth/refresh`, {
+        method: "POST",
+        credentials: "include",
+      });
+      if (!res.ok) {
+        if (res.status === 401) {
+          onAuthSessionLost?.();
+        }
+        return false;
+      }
+      return true;
+    } catch {
+      return false;
+    } finally {
+      refreshPromise = null;
+    }
+  })();
+  return refreshPromise;
+}
+
+async function parseErrorBody(res: Response): Promise<{ code?: string; message: string }> {
+  try {
+    const data = await res.json();
+    const detail = data?.detail;
+    if (detail && typeof detail === "object") {
+      return {
+        code: typeof detail.code === "string" ? detail.code : undefined,
+        message:
+          typeof detail.message === "string"
+            ? detail.message
+            : typeof data?.message === "string"
+              ? data.message
+              : `요청 실패 (${res.status})`,
+      };
+    }
+    if (typeof detail === "string") {
+      return { message: detail };
+    }
+    if (typeof data?.message === "string") {
+      return { code: typeof data?.code === "string" ? data.code : undefined, message: data.message };
+    }
+  } catch {
+    // ignore non-JSON body
+  }
+  return { message: `요청 실패 (${res.status})` };
+}
+
+function isSessionLostCode(code?: string): boolean {
+  return (
+    code === "session_inactive" ||
+    code === "refresh_reuse" ||
+    code === "session_revoked"
+  );
+}
+
+export async function apiFetch(
+  pathOrUrl: string,
+  options: RequestInit & { skipAuthRefresh?: boolean; baseUrl?: string } = {}
+): Promise<Response> {
+  const { skipAuthRefresh = false, baseUrl = API_BASE_URL, ...fetchInit } = options;
+  const targetUrl =
+    pathOrUrl.startsWith("http://") || pathOrUrl.startsWith("https://")
+      ? pathOrUrl
+      : `${baseUrl}${pathOrUrl.startsWith("/") ? "" : "/"}${pathOrUrl}`;
+
+  const doRequest = () =>
+    fetch(targetUrl, {
+      ...fetchInit,
+      credentials: "include",
+    });
+
+  let res = await doRequest();
+
+  if (res.status === 401 && !skipAuthRefresh) {
+    const errInfo = await parseErrorBody(res.clone());
+    const shouldTryRefresh =
+      errInfo.code === "token_expired" ||
+      errInfo.code === "unauthenticated" ||
+      errInfo.code === "not_authenticated" ||
+      errInfo.code === "missing_access_token" ||
+      !errInfo.code;
+
+    if (shouldTryRefresh) {
+      const refreshed = await refreshAuthSession();
+      if (refreshed) {
+        res = await doRequest();
+      } else {
+        throw new ApiError(errInfo.message, 401, errInfo.code);
+      }
+    } else {
+      if (isSessionLostCode(errInfo.code)) {
+        onAuthSessionLost?.();
+      }
+      throw new ApiError(errInfo.message, 401, errInfo.code);
+    }
+  }
+
+  if (!res.ok) {
+    const errInfo = await parseErrorBody(res);
+    if (res.status === 401 && isSessionLostCode(errInfo.code)) {
+      onAuthSessionLost?.();
+    }
+    throw new ApiError(errInfo.message, res.status, errInfo.code);
+  }
+
+  return res;
 }
 
 /**
@@ -570,13 +781,10 @@ export async function fetchStayReviews(
   if (options.offset !== undefined) params.set("offset", String(options.offset));
   const qs = params.toString();
 
-  const res = await fetch(
-    `${API_BASE_URL}/api/stays/${encodeURIComponent(stayId)}/reviews${qs ? `?${qs}` : ""}`,
-    { signal }
+  const res = await apiFetch(
+    `/api/stays/${encodeURIComponent(stayId)}/reviews${qs ? `?${qs}` : ""}`,
+    { signal, skipAuthRefresh: true }
   );
-  if (!res.ok) {
-    throw new Error(`숙소 후기 목록 API 응답 오류 (${res.status})`);
-  }
   const data = await res.json();
   const items: StayReviewItem[] = Array.isArray(data) ? data : data.items || [];
   return {
@@ -592,15 +800,31 @@ export async function createStayReview(
   payload: StayReviewCreateRequest,
   signal?: AbortSignal
 ): Promise<StayReviewItem> {
-  const res = await fetch(`${API_BASE_URL}/api/stays/${encodeURIComponent(stayId)}/reviews`, {
+  const res = await apiFetch(`/api/stays/${encodeURIComponent(stayId)}/reviews`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
     signal,
   });
-  if (!res.ok) {
-    throw new Error(`숙소 후기 등록 API 응답 오류 (${res.status})`);
-  }
+  return res.json();
+}
+
+/** PATCH /api/stays/{stay_id}/reviews/{review_id} */
+export async function updateStayReview(
+  stayId: string,
+  reviewId: number,
+  payload: StayReviewUpdateRequest,
+  signal?: AbortSignal
+): Promise<StayReviewItem> {
+  const res = await apiFetch(
+    `/api/stays/${encodeURIComponent(stayId)}/reviews/${reviewId}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal,
+    }
+  );
   return res.json();
 }
 
@@ -610,16 +834,143 @@ export async function deleteStayReview(
   reviewId: number,
   signal?: AbortSignal
 ): Promise<Record<string, unknown>> {
-  const res = await fetch(
-    `${API_BASE_URL}/api/stays/${encodeURIComponent(stayId)}/reviews/${reviewId}`,
+  const res = await apiFetch(
+    `/api/stays/${encodeURIComponent(stayId)}/reviews/${reviewId}`,
     {
       method: "DELETE",
       signal,
     }
   );
+  return res.json();
+}
+
+/* ===========================
+ * 인증 · 프로필 · 블로그 · 세션 API
+ * =========================== */
+
+export function getGoogleLoginUrl(nextPath = "/"): string {
+  const safeNext = nextPath.startsWith("/") ? nextPath : "/";
+  return `${API_BASE_URL}/api/auth/google/start?next=${encodeURIComponent(safeNext)}`;
+}
+
+/** GET /api/auth/me (canRefresh가 true이면 자동 refresh 후 재조회) */
+export async function fetchMe(signal?: AbortSignal): Promise<AuthMeResponse> {
+  const res = await fetch(`${API_BASE_URL}/api/auth/me`, {
+    credentials: "include",
+    cache: "no-store",
+    signal,
+  });
   if (!res.ok) {
-    throw new Error(`숙소 후기 삭제 API 응답 오류 (${res.status})`);
+    throw new ApiError(`인증 상태 조회 실패 (${res.status})`, res.status);
   }
+  const data = (await res.json()) as AuthMeResponse;
+  if (!data.authenticated && data.canRefresh) {
+    const refreshed = await refreshAuthSession();
+    if (refreshed) {
+      const retryRes = await fetch(`${API_BASE_URL}/api/auth/me`, {
+        credentials: "include",
+        cache: "no-store",
+        signal,
+      });
+      if (retryRes.ok) {
+        return retryRes.json();
+      }
+    }
+  }
+  return data;
+}
+
+/** POST /api/auth/session/heartbeat */
+export async function sendSessionHeartbeat(signal?: AbortSignal): Promise<Record<string, unknown>> {
+  const res = await apiFetch("/api/auth/session/heartbeat", {
+    method: "POST",
+    signal,
+  });
+  return res.json();
+}
+
+/** GET /api/auth/sessions */
+export async function fetchAuthSessions(
+  signal?: AbortSignal
+): Promise<{ items: AuthSessionInfo[] }> {
+  const res = await apiFetch("/api/auth/sessions", { signal });
+  const data = await res.json();
+  const rawItems = Array.isArray(data?.items)
+    ? data.items
+    : Array.isArray(data?.sessions)
+      ? data.sessions
+      : [];
+  return {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    items: rawItems.map((item: any) => ({
+      ...item,
+      sid: String(item.sid || item.id || ""),
+    })),
+  };
+}
+
+/** DELETE /api/auth/sessions/{sid} */
+export async function revokeAuthSession(
+  sid: string,
+  signal?: AbortSignal
+): Promise<Record<string, unknown>> {
+  const res = await apiFetch(`/api/auth/sessions/${encodeURIComponent(sid)}`, {
+    method: "DELETE",
+    signal,
+  });
+  return res.json();
+}
+
+/** POST /api/auth/logout */
+export async function logoutCurrent(signal?: AbortSignal): Promise<Record<string, unknown>> {
+  const res = await apiFetch("/api/auth/logout", {
+    method: "POST",
+    skipAuthRefresh: true,
+    signal,
+  });
+  return res.json();
+}
+
+/** POST /api/auth/logout-all */
+export async function logoutAll(signal?: AbortSignal): Promise<Record<string, unknown>> {
+  const res = await apiFetch("/api/auth/logout-all", {
+    method: "POST",
+    skipAuthRefresh: true,
+    signal,
+  });
+  return res.json();
+}
+
+/** PATCH /api/users/me/profile */
+export async function updateMyProfile(
+  payload: {
+    nickname?: string;
+    gender?: GenderOption | null;
+    ageGroup?: AgeGroupOption | null;
+    contactEmail?: string | null;
+  },
+  signal?: AbortSignal
+): Promise<{ user: AuthUser }> {
+  const res = await apiFetch("/api/users/me/profile", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  return res.json();
+}
+
+/** PUT /api/users/me/blogs */
+export async function updateMyBlogs(
+  blogs: UserBlog[],
+  signal?: AbortSignal
+): Promise<{ blogs: UserBlog[] }> {
+  const res = await apiFetch("/api/users/me/blogs", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ blogs }),
+    signal,
+  });
   return res.json();
 }
 
@@ -631,6 +982,9 @@ export interface ObservationCreateRequest {
   stayId?: number | null;
   title: string;
   content?: string;
+  category?: ObservationCategory;
+  sourceBlogId?: number | null;
+  externalUrl?: string | null;
   tags?: string[];
   equipmentInfo?: string | null;
   status?: "DRAFT" | "PUBLISHED";
@@ -639,7 +993,7 @@ export interface ObservationCreateRequest {
   lon?: number | null;
   regionTag?: string | null;
   observedStartAt: string;
-  observedEndAt: string;
+  observedEndAt?: string | null;
   skyClarityScore?: number | null;
   bortleSnapshot?: number | null;
   autoLinkClouds?: boolean;
@@ -652,10 +1006,22 @@ export type ObservationUpdateRequest = Partial<
   autoSyncClouds?: boolean;
 };
 
+function normalizeObservationItem(raw: ObservationItem): ObservationItem {
+  return {
+    ...raw,
+    media: (raw.media || []).map((m: ObservationMediaItem) => ({
+      ...m,
+      url: resolveAssetUrl(m.url),
+    })),
+  };
+}
+
 /** GET /api/observations */
 export async function fetchObservations(
   options: {
-    status?: "DRAFT" | "PUBLISHED";
+    status?: "DRAFT" | "PUBLISHED" | "ALL";
+    mine?: boolean;
+    category?: ObservationCategory;
     stayId?: number;
     regionTag?: string;
     q?: string;
@@ -663,9 +1029,11 @@ export async function fetchObservations(
     offset?: number;
   } = {},
   signal?: AbortSignal
-): Promise<Record<string, unknown>> {
+): Promise<ObservationListResponse> {
   const params = new URLSearchParams();
   if (options.status) params.set("status", options.status);
+  if (options.mine !== undefined) params.set("mine", String(options.mine));
+  if (options.category) params.set("category", options.category);
   if (options.stayId !== undefined) params.set("stay_id", String(options.stayId));
   if (options.regionTag) params.set("region_tag", options.regionTag);
   if (options.q) params.set("q", options.q);
@@ -673,34 +1041,40 @@ export async function fetchObservations(
   if (options.offset !== undefined) params.set("offset", String(options.offset));
 
   const qs = params.toString();
-  const res = await fetch(`${API_BASE_URL}/api/observations${qs ? `?${qs}` : ""}`, { signal });
-  if (!res.ok) throw new Error(`관측 기록 목록 조회 실패 (${res.status})`);
-  return res.json();
+  const res = await apiFetch(`/api/observations${qs ? `?${qs}` : ""}`, {
+    signal,
+    skipAuthRefresh: !options.mine,
+  });
+  const data = await res.json();
+  const rawItems: ObservationItem[] = Array.isArray(data) ? data : data.items || [];
+  return {
+    total: data.total ?? rawItems.length,
+    count: data.count ?? rawItems.length,
+    items: rawItems.map(normalizeObservationItem),
+  };
 }
 
 /** POST /api/observations */
 export async function createObservation(
   payload: ObservationCreateRequest,
   signal?: AbortSignal
-): Promise<Record<string, unknown>> {
-  const res = await fetch(`${API_BASE_URL}/api/observations`, {
+): Promise<ObservationItem> {
+  const res = await apiFetch("/api/observations", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
     signal,
   });
-  if (!res.ok) throw new Error(`관측 기록 등록 실패 (${res.status})`);
-  return res.json();
+  return normalizeObservationItem(await res.json());
 }
 
 /** GET /api/observations/{log_id} */
 export async function fetchObservationDetail(
   logId: number,
   signal?: AbortSignal
-): Promise<Record<string, unknown>> {
-  const res = await fetch(`${API_BASE_URL}/api/observations/${logId}`, { signal });
-  if (!res.ok) throw new Error(`관측 기록 상세 조회 실패 (${res.status})`);
-  return res.json();
+): Promise<ObservationItem> {
+  const res = await apiFetch(`/api/observations/${logId}`, { signal });
+  return normalizeObservationItem(await res.json());
 }
 
 /** PATCH /api/observations/{log_id} */
@@ -708,15 +1082,14 @@ export async function updateObservation(
   logId: number,
   payload: ObservationUpdateRequest,
   signal?: AbortSignal
-): Promise<Record<string, unknown>> {
-  const res = await fetch(`${API_BASE_URL}/api/observations/${logId}`, {
+): Promise<ObservationItem> {
+  const res = await apiFetch(`/api/observations/${logId}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
     signal,
   });
-  if (!res.ok) throw new Error(`관측 기록 수정 실패 (${res.status})`);
-  return res.json();
+  return normalizeObservationItem(await res.json());
 }
 
 /** DELETE /api/observations/{log_id} */
@@ -724,11 +1097,10 @@ export async function deleteObservation(
   logId: number,
   signal?: AbortSignal
 ): Promise<Record<string, unknown>> {
-  const res = await fetch(`${API_BASE_URL}/api/observations/${logId}`, {
+  const res = await apiFetch(`/api/observations/${logId}`, {
     method: "DELETE",
     signal,
   });
-  if (!res.ok) throw new Error(`관측 기록 삭제 실패 (${res.status})`);
   return res.json();
 }
 
@@ -737,16 +1109,15 @@ export async function uploadObservationMedia(
   logId: number,
   file: File,
   signal?: AbortSignal
-): Promise<Record<string, unknown>> {
+): Promise<ObservationMediaItem> {
   const form = new FormData();
   form.append("file", file);
-  const res = await fetch(`${API_BASE_URL}/api/observations/${logId}/media`, {
+  const res = await apiFetch(`/api/observations/${logId}/media`, {
     method: "POST",
     body: form,
     signal,
   });
-  if (!res.ok) throw new Error(`관측 사진 업로드 실패 (${res.status})`);
-  const data = await res.json();
+  const data = (await res.json()) as ObservationMediaItem;
   if (typeof data?.url === "string") {
     data.url = resolveAssetUrl(data.url);
   }
@@ -759,11 +1130,10 @@ export async function deleteObservationMedia(
   mediaId: number,
   signal?: AbortSignal
 ): Promise<Record<string, unknown>> {
-  const res = await fetch(`${API_BASE_URL}/api/observations/${logId}/media/${mediaId}`, {
+  const res = await apiFetch(`/api/observations/${logId}/media/${mediaId}`, {
     method: "DELETE",
     signal,
   });
-  if (!res.ok) throw new Error(`관측 사진 삭제 실패 (${res.status})`);
   return res.json();
 }
 
@@ -774,13 +1144,12 @@ export async function syncObservationClouds(
   signal?: AbortSignal
 ): Promise<Record<string, unknown>> {
   const params = new URLSearchParams({ area });
-  const res = await fetch(
-    `${API_BASE_URL}/api/observations/${logId}/clouds/sync?${params.toString()}`,
+  const res = await apiFetch(
+    `/api/observations/${logId}/clouds/sync?${params.toString()}`,
     {
       method: "POST",
       signal,
     }
   );
-  if (!res.ok) throw new Error(`관측 구름 동기화 실패 (${res.status})`);
   return res.json();
 }
