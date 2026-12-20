@@ -57,9 +57,79 @@ import {
 } from "./types/mvp";
 import { MOCK_SPOTS, MOCK_STAYS } from "./data/mockData";
 import { ExternalLink, X } from "lucide-react";
+import {
+  API_BASE_URL,
+} from "./utils/api";
+import {
+  generateUuidV4,
+  initLayerOpacity,
+  initNoaSdk,
+  notifyOpacityChange,
+  resolveNoaEnvironment,
+  setNoaUserId,
+  trackAuthLoginResult,
+  trackMapBaseTypeChange,
+  trackMapLayerToggle,
+  trackPageView,
+  UUID_V4_RE,
+  type PageViewInput,
+  type SelectionSource,
+} from "./sdk/noa";
 
 const DRAFT_STORAGE_KEY = "starlight_review_draft_v2";
 const HEARTBEAT_MIN_INTERVAL_MS = 5 * 60 * 1000;
+
+const INITIAL_BOOT_PATH = typeof window !== "undefined" ? window.location.pathname : "/";
+const INITIAL_BOOT_SEARCH = typeof window !== "undefined" ? window.location.search : "";
+const INITIAL_BOOT_REFERRER = typeof document !== "undefined" ? document.referrer : null;
+const INITIAL_BOOT_ORIGIN = typeof window !== "undefined" ? window.location.origin : null;
+
+function routeToNoaPageView(route: AppRoute, stayId?: string): PageViewInput {
+  switch (route) {
+    case "map":
+      return { eventName: "map_page_view", pageName: "map_explorer", pagePath: "/map" };
+    case "spot-detail":
+      return { eventName: "map_page_view", pageName: "spot_detail", pagePath: "/spot-detail" };
+    case "area-list":
+      return { eventName: "stay_page_view", pageName: "area_list", pagePath: "/area-list" };
+    case "stay-detail":
+      return {
+        eventName: "stay_page_view",
+        pageName: "stay_detail",
+        pagePath: `/stays/${encodeURIComponent(stayId || "unknown")}`,
+      };
+    case "review-location":
+      return {
+        eventName: "review_page_view",
+        pageName: "review_location",
+        pagePath: "/review-location",
+      };
+    case "review-write":
+      return {
+        eventName: "review_page_view",
+        pageName: "review_write",
+        pagePath: "/review-write",
+      };
+    case "review-complete":
+      return {
+        eventName: "review_page_view",
+        pageName: "review_complete",
+        pagePath: "/review-complete",
+      };
+    case "my-records":
+      return {
+        eventName: "review_page_view",
+        pageName: "my_records",
+        pagePath: "/my-records",
+      };
+    case "login":
+      return { eventName: "auth_page_view", pageName: "login", pagePath: "/login" };
+    case "profile":
+      return { eventName: "auth_page_view", pageName: "profile", pagePath: "/profile" };
+    case "guide":
+      return { eventName: "guide_page_view", pageName: "guide", pagePath: "/guide" };
+  }
+}
 
 function routeToPath(route: AppRoute): string {
   switch (route) {
@@ -93,6 +163,8 @@ function pathToRoute(pathOrNext: string | null): AppRoute | null {
 function createFreshDraft(preset?: Partial<ReviewDraft>): ReviewDraft {
   const nowKst = getNowKstDateAndTime();
   return {
+    draftId: generateUuidV4(),
+    reviewStartTracked: false,
     editingLogId: null,
     title: "",
     content: "",
@@ -139,8 +211,14 @@ function loadSavedDraft(): ReviewDraft | null {
         parsed.hadUnsavedPhotosBeforeAuth
     );
     if (!hasContent) return null;
+    const validDraftId =
+      typeof parsed.draftId === "string" && UUID_V4_RE.test(parsed.draftId)
+        ? parsed.draftId
+        : generateUuidV4();
     return createFreshDraft({
       ...parsed,
+      draftId: validDraftId,
+      reviewStartTracked: Boolean(parsed.reviewStartTracked),
       pendingFiles: [],
       existingMedia: Array.isArray(parsed.existingMedia) ? parsed.existingMedia : [],
       removedMediaIds: Array.isArray(parsed.removedMediaIds) ? parsed.removedMediaIds : [],
@@ -168,6 +246,8 @@ function persistDraftToStorage(draft: ReviewDraft, markLostPhotos = false) {
       return;
     }
     const serializable = {
+      draftId: draft.draftId,
+      reviewStartTracked: Boolean(draft.reviewStartTracked),
       editingLogId: draft.editingLogId ?? null,
       title: draft.title,
       content: draft.content,
@@ -362,6 +442,7 @@ export function App() {
   // 도메인 데이터 상태
   const [stays, setStays] = useState<StayItem[]>(MOCK_STAYS);
   const [selectedStay, setSelectedStay] = useState<StayItem>(MOCK_STAYS[0]);
+  const [staySelectionSource, setStaySelectionSource] = useState<SelectionSource>("other");
   const [selectedSpot, setSelectedSpot] = useState<ObservationSpot>(MOCK_SPOTS[0]);
   const [areaTab, setAreaTab] = useState<AreaTab>("stays");
 
@@ -381,6 +462,8 @@ export function App() {
   );
 
   const lastHeartbeatAtRef = useRef<number>(0);
+  const lastTrackedRouteKeyRef = useRef<string | null>(null);
+  const authCallbackTrackedRef = useRef<boolean>(false);
 
   const loadPublicObservations = useCallback(async () => {
     try {
@@ -410,36 +493,71 @@ export function App() {
     }
   }, []);
 
-  // 앱 부팅 시 OAuth 리다이렉트 쿼리 정리 + 세션 복원 + 공개 기록 로드
+  // 앱 부팅 시 SDK 초기화(replaceState 전 스냅샷 사용) + OAuth 리다이렉트 쿼리 정리 + 세션 복원 + 공개 기록 로드
   useEffect(() => {
+    initNoaSdk({
+      apiBaseUrl: API_BASE_URL,
+      environment: resolveNoaEnvironment(),
+      initialPath: INITIAL_BOOT_PATH,
+      initialSearch: INITIAL_BOOT_SEARCH,
+      initialReferrer: INITIAL_BOOT_REFERRER,
+      currentOrigin: INITIAL_BOOT_ORIGIN,
+    });
+    initLayerOpacity("light_pollution", 0.85);
+    initLayerOpacity("cloud", 0.75);
+
     setAuthSessionLostHandler(() => {
+      setNoaUserId(null);
       setUser(null);
       setUserBlogs([]);
       setAuthSession(null);
       setMyObservations([]);
     });
 
-    const params = new URLSearchParams(window.location.search);
+    const params = new URLSearchParams(INITIAL_BOOT_SEARCH);
+    const bootAuthStatus = params.get("auth");
+    const bootAuthError = params.get("auth_error") || params.get("error");
     if (params.has("auth") || params.has("auth_error") || params.has("next")) {
       window.history.replaceState({}, "", "/");
+    }
+
+    if ((bootAuthError || bootAuthStatus === "error") && !authCallbackTrackedRef.current) {
+      authCallbackTrackedRef.current = true;
+      trackAuthLoginResult({
+        provider: "google",
+        result: bootAuthError === "oauth_cancelled" ? "cancel" : "failure",
+      });
     }
 
     const controller = new AbortController();
     fetchMe(controller.signal)
       .then((me) => {
         if (me.authenticated && me.user) {
+          setNoaUserId(me.user.analyticsUserId ?? null);
           setUser(me.user);
           setUserBlogs(me.blogs || []);
           setAuthSession(me.session || null);
           lastHeartbeatAtRef.current = Date.now();
           loadMyObservations();
+          if (bootAuthStatus === "ok" && !authCallbackTrackedRef.current) {
+            authCallbackTrackedRef.current = true;
+            if (me.user.analyticsUserId) {
+              trackAuthLoginResult({ provider: "google", result: "success" });
+            }
+          }
         } else {
+          setNoaUserId(null);
           setUser(null);
           setUserBlogs([]);
           setAuthSession(null);
+          if (bootAuthStatus === "ok" && !authCallbackTrackedRef.current) {
+            authCallbackTrackedRef.current = true;
+            trackAuthLoginResult({ provider: "google", result: "failure" });
+          }
         }
       })
       .catch(() => {
+        setNoaUserId(null);
         setUser(null);
         setUserBlogs([]);
         setAuthSession(null);
@@ -453,6 +571,13 @@ export function App() {
     };
   }, [loadMyObservations, loadPublicObservations]);
 
+  useEffect(() => {
+    const viewKey = route === "stay-detail" ? `${route}:${selectedStay.id}` : route;
+    if (lastTrackedRouteKeyRef.current === viewKey) return;
+    lastTrackedRouteKeyRef.current = viewKey;
+    trackPageView(routeToNoaPageView(route, selectedStay.id));
+  }, [route, selectedStay.id]);
+
   // 탭 복귀 시 활성 세션 heartbeat (5분 스로틀)
   useEffect(() => {
     if (!user) return;
@@ -463,6 +588,7 @@ export function App() {
       lastHeartbeatAtRef.current = now;
       sendSessionHeartbeat().catch((err) => {
         if (err instanceof ApiError && err.status === 401) {
+          setNoaUserId(null);
           setUser(null);
           setUserBlogs([]);
           setAuthSession(null);
@@ -491,6 +617,7 @@ export function App() {
     } catch {
       // ignore network/already expired errors on logout
     } finally {
+      setNoaUserId(null);
       setUser(null);
       setUserBlogs([]);
       setAuthSession(null);
@@ -505,6 +632,7 @@ export function App() {
     } catch {
       // ignore
     } finally {
+      setNoaUserId(null);
       setUser(null);
       setUserBlogs([]);
       setAuthSession(null);
@@ -514,7 +642,8 @@ export function App() {
   }, [handleNavigate]);
 
   const handleOpenStayDetail = useCallback(
-    (stay: StayItem) => {
+    (stay: StayItem, source: SelectionSource = "other") => {
+      setStaySelectionSource(source);
       setSelectedStay(stay);
       handleNavigate("stay-detail");
       fetchStayDetail(stay.id)
@@ -848,7 +977,7 @@ export function App() {
               cloudTiles={cloudTiles}
               onUpdateTop10Stays={handleUpdateTop10Stays}
               selectedStayId={selectedStay?.id ?? null}
-              onSelectStay={handleOpenStayDetail}
+              onSelectStay={(stay) => handleOpenStayDetail(stay, "map_marker")}
               onSelectSpot={handleOpenSpotDetail}
               onLightPollutionStatusChange={handleLightPollutionStatusChange}
             />
@@ -857,18 +986,41 @@ export function App() {
           <div className="md:absolute md:top-5 md:right-5 md:z-30">
             <MapControls
               showOverlay={showOverlay}
-              onToggleOverlay={() => setShowOverlay((prev) => !prev)}
+              onToggleOverlay={() => {
+                const next = !showOverlay;
+                setShowOverlay(next);
+                trackMapLayerToggle({ layerType: "light_pollution", enabled: next });
+              }}
               opacity={opacity}
-              onChangeOpacity={setOpacity}
+              onChangeOpacity={(val) => {
+                setOpacity(val);
+                notifyOpacityChange("light_pollution", val);
+              }}
               mapType={mapType}
-              onChangeMapType={setMapType}
+              onChangeMapType={(nextType) => {
+                if (nextType !== mapType) {
+                  setMapType(nextType);
+                  trackMapBaseTypeChange(nextType);
+                }
+              }}
               overlayType={overlayType}
               onChangeOverlayType={setOverlayType}
               isLightPollutionAvailable={isLightPollutionAvailable}
               showCloudOverlay={showCloudOverlay}
-              onToggleCloudOverlay={() => setShowCloudOverlay((prev) => !prev)}
+              onToggleCloudOverlay={() => {
+                const next = !showCloudOverlay;
+                setShowCloudOverlay(next);
+                trackMapLayerToggle({
+                  layerType: "cloud",
+                  enabled: next,
+                  dataTimestamp: activeCloudFrame?.observedAt ?? null,
+                });
+              }}
               cloudOpacity={cloudOpacity}
-              onChangeCloudOpacity={setCloudOpacity}
+              onChangeCloudOpacity={(val) => {
+                setCloudOpacity(val);
+                notifyOpacityChange("cloud", val, activeCloudFrame?.observedAt ?? null);
+              }}
               cloudObsTime={cloudObsTime}
               cloudCoveragePct={cloudCoveragePct}
               cloudFrameIndex={cloudFrameIndex}
@@ -886,7 +1038,7 @@ export function App() {
             <AreaExplorePanel
               stays={stays}
               observations={publicObservations}
-              onOpenStayDetail={handleOpenStayDetail}
+              onOpenStayDetail={(stay) => handleOpenStayDetail(stay, "list")}
               onOpenObservationDetail={setPreviewObservation}
               onOpenAreaList={handleOpenAreaList}
             />
@@ -902,7 +1054,7 @@ export function App() {
               onChangeTab={setAreaTab}
               stays={stays}
               observations={publicObservations}
-              onSelectStay={handleOpenStayDetail}
+              onSelectStay={(stay) => handleOpenStayDetail(stay, "list")}
               onSelectObservation={setPreviewObservation}
               onBackToMap={() => handleNavigate("map")}
             />
@@ -914,6 +1066,7 @@ export function App() {
               nearbySpot={MOCK_SPOTS[0]}
               user={user}
               cloudCoveragePct={cloudCoveragePct}
+              selectionSource={staySelectionSource}
               onOpenSpotDetail={handleOpenSpotDetail}
               onWriteDetailedObservationForStay={handleStartReviewForStay}
               onRequireLogin={() => {
@@ -964,6 +1117,7 @@ export function App() {
               onLogoutCurrent={handleLogoutCurrent}
               onLogoutAll={handleLogoutAll}
               onSessionRevokedCurrent={() => {
+                setNoaUserId(null);
                 setUser(null);
                 setUserBlogs([]);
                 setAuthSession(null);

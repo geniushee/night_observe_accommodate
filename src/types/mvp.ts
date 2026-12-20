@@ -29,6 +29,7 @@ export interface UserBlog {
 
 export interface AuthUser {
   id: number;
+  analyticsUserId?: string | null;
   nickname: string;
   gender?: GenderOption | null;
   ageGroup?: AgeGroupOption | null;
@@ -165,6 +166,8 @@ export interface PendingPhotoItem {
 }
 
 export interface ReviewDraft {
+  draftId: string;
+  reviewStartTracked?: boolean;
   editingLogId?: number | null;
   title: string;
   content: string;

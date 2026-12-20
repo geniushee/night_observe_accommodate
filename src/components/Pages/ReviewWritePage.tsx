@@ -9,6 +9,7 @@ import {
 } from "../../types/mvp";
 import type { StayItem } from "../../types/stay";
 import { NaverLocationPickerMap } from "../Map/NaverLocationPickerMap";
+import { trackReviewWriteStart } from "../../sdk/noa";
 import { ChevronDown, ChevronUp, ExternalLink, LocateFixed, MapPin, Plus, Star, Trash2, X } from "lucide-react";
 
 interface ReviewWritePageProps {
@@ -70,6 +71,16 @@ export const ReviewWritePage: React.FC<ReviewWritePageProps> = ({
 
   const pendingFilesRef = useRef(draft.pendingFiles);
   pendingFilesRef.current = draft.pendingFiles;
+
+  const trackedDraftIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (draft.editingLogId) return;
+    if (draft.reviewStartTracked) return;
+    if (trackedDraftIdRef.current === draft.draftId) return;
+    trackedDraftIdRef.current = draft.draftId;
+    trackReviewWriteStart({ draftId: draft.draftId, reviewType: "detailed" });
+    onChangeDraft({ reviewStartTracked: true });
+  }, [draft.draftId, draft.editingLogId, draft.reviewStartTracked, onChangeDraft]);
 
   // 언마운트 시 남아있는 blob URL 정리
   useEffect(() => {

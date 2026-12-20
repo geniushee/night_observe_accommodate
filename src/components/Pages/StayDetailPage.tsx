@@ -1,6 +1,13 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import type { StayItem, StayReviewItem } from "../../types/stay";
 import type { AuthUser, ObservationSpot } from "../../types/mvp";
+import {
+  generateUuidV4,
+  trackReviewWriteStart,
+  trackStayDetailView,
+  trackStayExternalClick,
+  type SelectionSource,
+} from "../../sdk/noa";
 import {
   ApiError,
   createStayReview,
@@ -15,6 +22,7 @@ interface StayDetailPageProps {
   nearbySpot: ObservationSpot;
   user: AuthUser | null;
   cloudCoveragePct?: number;
+  selectionSource?: SelectionSource;
   onOpenSpotDetail: (spot: ObservationSpot) => void;
   onWriteDetailedObservationForStay: (stay: StayItem) => void;
   onRequireLogin: () => void;
@@ -26,6 +34,7 @@ export const StayDetailPage: React.FC<StayDetailPageProps> = ({
   nearbySpot,
   user,
   cloudCoveragePct,
+  selectionSource = "other",
   onOpenSpotDetail,
   onWriteDetailedObservationForStay,
   onRequireLogin,
@@ -42,6 +51,15 @@ export const StayDetailPage: React.FC<StayDetailPageProps> = ({
   const [content, setContent] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [reviewError, setReviewError] = useState<string | null>(null);
+  const trackedStayIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const placeId = String(stay.id);
+    if (trackedStayIdRef.current !== placeId) {
+      trackedStayIdRef.current = placeId;
+      trackStayDetailView({ placeId, selectionSource });
+    }
+  }, [stay.id, selectionSource]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -64,12 +82,16 @@ export const StayDetailPage: React.FC<StayDetailPageProps> = ({
       onRequireLogin();
       return;
     }
+    const isOpeningNew = !showReviewForm;
     setEditingReviewId(null);
     setRating(5);
     setSkyClarityScore(4);
     setContent("");
     setReviewError(null);
     setShowReviewForm((prev) => !prev);
+    if (isOpeningNew) {
+      trackReviewWriteStart({ draftId: generateUuidV4(), reviewType: "simple" });
+    }
   };
 
   const handleStartEdit = (rev: StayReviewItem) => {
@@ -392,6 +414,12 @@ export const StayDetailPage: React.FC<StayDetailPageProps> = ({
             href={naverSearchUrl}
             target="_blank"
             rel="noreferrer"
+            onClick={() =>
+              trackStayExternalClick({
+                placeId: String(stay.id),
+                linkId: "naver_map_search",
+              })
+            }
             className="block w-full py-3 rounded-xl bg-[#62d9f7] hover:bg-[#7be2fb] text-[#07131e] text-xs md:text-sm font-bold text-center transition"
           >
             네이버에서 숙소 확인

@@ -251,6 +251,8 @@ export function setAuthSessionLostHandler(handler: (() => void) | null) {
   onAuthSessionLost = handler;
 }
 
+import { setNoaUserId } from "../sdk/noa";
+
 let refreshPromise: Promise<boolean> | null = null;
 
 export async function refreshAuthSession(): Promise<boolean> {
@@ -263,9 +265,20 @@ export async function refreshAuthSession(): Promise<boolean> {
       });
       if (!res.ok) {
         if (res.status === 401) {
+          setNoaUserId(null);
           onAuthSessionLost?.();
         }
         return false;
+      }
+      try {
+        const body = await res.clone().json();
+        const analyticsUserId =
+          body?.user?.analyticsUserId ?? body?.analyticsUserId ?? undefined;
+        if (analyticsUserId !== undefined) {
+          setNoaUserId(analyticsUserId);
+        }
+      } catch {
+        // ignore optional body parse
       }
       return true;
     } catch {

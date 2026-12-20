@@ -1,6 +1,7 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import type { MockStayWithMeta } from "../../data/mockData";
 import type { ObservationSpot } from "../../types/mvp";
+import { notifyMapUserIdle, setMapInitialSnapshot } from "../../sdk/noa";
 
 interface MockMapCanvasProps {
   stays: MockStayWithMeta[];
@@ -31,8 +32,28 @@ export const MockMapCanvas: React.FC<MockMapCanvasProps> = ({
 }) => {
   const [zoom, setZoom] = useState(1);
 
-  const handleZoomIn = () => setZoom((z) => Math.min(1.6, Number((z + 0.15).toFixed(2))));
-  const handleZoomOut = () => setZoom((z) => Math.max(0.85, Number((z - 0.15).toFixed(2))));
+  const toMapZoomLevel = (scale: number): number =>
+    Number((7 + (scale - 1) * 5).toFixed(2));
+
+  useEffect(() => {
+    setMapInitialSnapshot({ lat: 37.75, lng: 128.35, zoom: toMapZoomLevel(1) });
+  }, []);
+
+  const handleZoomIn = () => {
+    const next = Math.min(1.6, Number((zoom + 0.15).toFixed(2)));
+    setZoom(next);
+    if (next !== zoom) {
+      notifyMapUserIdle({ lat: 37.75, lng: 128.35, zoom: toMapZoomLevel(next) });
+    }
+  };
+
+  const handleZoomOut = () => {
+    const next = Math.max(0.85, Number((zoom - 0.15).toFixed(2)));
+    setZoom(next);
+    if (next !== zoom) {
+      notifyMapUserIdle({ lat: 37.75, lng: 128.35, zoom: toMapZoomLevel(next) });
+    }
+  };
 
   // Base map palette by mapType
   const baseBg =
