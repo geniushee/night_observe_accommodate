@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { GUIDE_SECTIONS } from "../../data/mockData";
+import { trackGuideContentView } from "../../sdk/noa";
 import { X } from "lucide-react";
 
 interface GuidePageProps {
@@ -8,8 +9,19 @@ interface GuidePageProps {
 
 type GuideModalType = "tips" | "constellations" | "articles" | null;
 
+const GUIDE_CONTENT_IDS: Record<Exclude<GuideModalType, null>, string> = {
+  tips: "guide_tips",
+  constellations: "guide_constellations",
+  articles: "guide_articles",
+};
+
 export const GuidePage: React.FC<GuidePageProps> = ({ onExploreMap }) => {
   const [modal, setModal] = useState<GuideModalType>(null);
+
+  const handleOpenModal = (type: Exclude<GuideModalType, null>) => {
+    setModal(type);
+    trackGuideContentView({ contentId: GUIDE_CONTENT_IDS[type] });
+  };
 
   return (
     <div className="w-full max-w-5xl mx-auto px-4 md:px-6 pt-6 md:pt-8 pb-24 md:pb-14">
@@ -33,7 +45,7 @@ export const GuidePage: React.FC<GuidePageProps> = ({ onExploreMap }) => {
           </div>
           <div className="mt-5">
             <button
-              onClick={() => setModal("tips")}
+              onClick={() => handleOpenModal("tips")}
               className="px-4 py-2 rounded-xl bg-[#152236] hover:bg-[#1d2f4a] text-xs font-semibold text-slate-100 border border-white/10 transition cursor-pointer"
             >
               선택 팁 보기
@@ -69,7 +81,7 @@ export const GuidePage: React.FC<GuidePageProps> = ({ onExploreMap }) => {
           </div>
           <div className="mt-5">
             <button
-              onClick={() => setModal("constellations")}
+              onClick={() => handleOpenModal("constellations")}
               className="px-4 py-2 rounded-xl bg-[#152236] hover:bg-[#1d2f4a] text-xs font-semibold text-slate-100 border border-white/10 transition cursor-pointer"
             >
               별자리 안내
@@ -87,7 +99,7 @@ export const GuidePage: React.FC<GuidePageProps> = ({ onExploreMap }) => {
           </div>
           <div className="mt-5">
             <button
-              onClick={() => setModal("articles")}
+              onClick={() => handleOpenModal("articles")}
               className="px-4 py-2 rounded-xl bg-[#152236] hover:bg-[#1d2f4a] text-xs font-semibold text-slate-100 border border-white/10 transition cursor-pointer"
             >
               추천 글 보기

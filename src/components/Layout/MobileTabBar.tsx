@@ -15,7 +15,7 @@ export const MobileTabBar: React.FC<MobileTabBarProps> = ({ route, onNavigate })
       label: "후기 쓰기",
       activeRoutes: ["review-location", "review-write", "review-complete"],
     },
-    { id: "my-records", label: "내 기록", activeRoutes: ["my-records", "login"] },
+    { id: "my-records", label: "내 기록", activeRoutes: ["my-records", "profile", "login"] },
   ];
 
   return (

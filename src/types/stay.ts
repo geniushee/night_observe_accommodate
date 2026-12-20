@@ -1,3 +1,15 @@
+export interface PublicAuthorBlog {
+  id: number;
+  label: string;
+  url: string;
+}
+
+export interface PublicAuthor {
+  id: number;
+  nickname: string;
+  blogs?: PublicAuthorBlog[];
+}
+
 export interface StayItem {
   id: string;
   externalContentId?: string;
@@ -43,12 +55,16 @@ export interface StayUpsertRequest {
 export interface StayReviewItem {
   id: number;
   stayId?: string;
+  userId?: number | null;
   rating: number;
   skyClarityScore?: number | null;
   visitedAt?: string | null;
   cloudCoveragePctSnapshot?: number | null;
   content?: string | null;
   createdAt?: string;
+  updatedAt?: string;
+  author?: PublicAuthor | null;
+  isMine?: boolean;
   isLocalOnly?: boolean;
 }
 
@@ -65,3 +81,5 @@ export interface StayReviewCreateRequest {
   cloudCoveragePctSnapshot?: number | null;
   content?: string | null;
 }
+
+export type StayReviewUpdateRequest = Partial<StayReviewCreateRequest>;

@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { SlidersHorizontal, ChevronDown, ChevronUp, RefreshCw, Play, Pause } from "lucide-react";
+import { commitOpacityChange } from "../../sdk/noa";
 
 interface MapControlsProps {
   showOverlay: boolean;
@@ -95,6 +96,9 @@ export const MapControls: React.FC<MapControlsProps> = ({
               value={opacity}
               disabled={!showOverlay}
               onChange={(e) => onChangeOpacity(parseFloat(e.target.value))}
+              onPointerUp={() => commitOpacityChange("light_pollution")}
+              onTouchEnd={() => commitOpacityChange("light_pollution")}
+              onBlur={() => commitOpacityChange("light_pollution")}
               className="w-full mvp-slider disabled:opacity-35"
             />
           </div>
@@ -168,6 +172,9 @@ export const MapControls: React.FC<MapControlsProps> = ({
               value={cloudOpacity}
               disabled={!showCloudOverlay}
               onChange={(e) => onChangeCloudOpacity(parseFloat(e.target.value))}
+              onPointerUp={() => commitOpacityChange("cloud")}
+              onTouchEnd={() => commitOpacityChange("cloud")}
+              onBlur={() => commitOpacityChange("cloud")}
               className="w-full mvp-slider disabled:opacity-35"
             />
             {cloudObsTime && (
@@ -228,7 +235,9 @@ export const MapControls: React.FC<MapControlsProps> = ({
             ].map((type) => (
               <button
                 key={type.id}
-                onClick={() => onChangeMapType(type.id)}
+                onClick={() => {
+                  if (type.id !== mapType) onChangeMapType(type.id);
+                }}
                 className={`py-1.5 text-[11px] rounded-lg font-medium transition cursor-pointer ${
                   mapType === type.id
                     ? "bg-[#162b42] text-[#7be2fb] border border-[#67d7f7]/35"
@@ -323,6 +332,9 @@ export const MapControls: React.FC<MapControlsProps> = ({
                   value={opacity}
                   disabled={!showOverlay}
                   onChange={(e) => onChangeOpacity(parseFloat(e.target.value))}
+                  onPointerUp={() => commitOpacityChange("light_pollution")}
+                  onTouchEnd={() => commitOpacityChange("light_pollution")}
+                  onBlur={() => commitOpacityChange("light_pollution")}
                   className="w-full mvp-slider"
                 />
               </div>
@@ -339,6 +351,9 @@ export const MapControls: React.FC<MapControlsProps> = ({
                   value={cloudOpacity}
                   disabled={!showCloudOverlay}
                   onChange={(e) => onChangeCloudOpacity(parseFloat(e.target.value))}
+                  onPointerUp={() => commitOpacityChange("cloud")}
+                  onTouchEnd={() => commitOpacityChange("cloud")}
+                  onBlur={() => commitOpacityChange("cloud")}
                   className="w-full mvp-slider"
                 />
               </div>

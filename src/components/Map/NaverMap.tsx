@@ -17,6 +17,11 @@ import {
 import type { StayItem } from "../../types/stay";
 import type { ObservationSpot } from "../../types/mvp";
 import { MOCK_SPOTS, MOCK_STAYS } from "../../data/mockData";
+import {
+  beginMapProgrammaticMove,
+  notifyMapUserIdle,
+  setMapInitialSnapshot,
+} from "../../sdk/noa";
 import { MockMapCanvas } from "./MockMapCanvas";
 import { Sparkles } from "lucide-react";
 
@@ -226,6 +231,7 @@ export const NaverMap: React.FC<NaverMapProps> = ({
   const prevNearest10IdsRef = useRef<string>("");
   const staysCacheRef = useRef<Map<string, StayItem>>(new Map());
   const abortControllerRef = useRef<AbortController | null>(null);
+  const hasInitialIdleRef = useRef<boolean>(false);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -398,6 +404,17 @@ export const NaverMap: React.FC<NaverMapProps> = ({
     if (!selectedStayId || !mapInstanceRef.current || !window.naver?.maps) return;
     const stay = staysCacheRef.current.get(selectedStayId);
     if (stay) {
+      const current = mapInstanceRef.current.getCenter();
+      if (
+        current &&
+        Math.abs(current.lat() - stay.lat) < 1e-6 &&
+        Math.abs(current.lng() - stay.lon) < 1e-6
+      ) {
+        return;
+      }
+      if (hasInitialIdleRef.current) {
+        beginMapProgrammaticMove();
+      }
       const targetPos = new window.naver.maps.LatLng(stay.lat, stay.lon);
       mapInstanceRef.current.panTo(targetPos);
     }
@@ -525,6 +542,7 @@ export const NaverMap: React.FC<NaverMapProps> = ({
         hub.setMap(map);
 
         // 지도 이동 완료(idle) 시 화면 중심 마커 및 모든 오버레이 레이어 뷰포트 갱신, 위치/줌 상태 저장
+        hasInitialIdleRef.current = false;
         idleListener = window.naver.maps.Event.addListener(map, "idle", () => {
           updateMarkers();
           updateViewportAssets();
@@ -532,9 +550,17 @@ export const NaverMap: React.FC<NaverMapProps> = ({
 
           const c = map.getCenter();
           const z = map.getZoom();
-          currentCenterRef.current = { lat: c.lat(), lng: c.lng() };
+          const lat = c.lat();
+          const lng = c.lng();
+          currentCenterRef.current = { lat, lng };
           currentZoomRef.current = z;
-          if (onCenterChange) onCenterChange({ lat: c.lat(), lng: c.lng() });
+          if (!hasInitialIdleRef.current) {
+            hasInitialIdleRef.current = true;
+            setMapInitialSnapshot({ lat, lng, zoom: z });
+          } else {
+            notifyMapUserIdle({ lat, lng, zoom: z });
+          }
+          if (onCenterChange) onCenterChange({ lat, lng });
           if (onZoomChange) onZoomChange(z);
         });
 
