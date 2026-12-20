@@ -226,7 +226,8 @@ export const AreaListPage: React.FC<AreaListPageProps> = ({
           ) : (
             <div className="space-y-3">
               {observations.map((obs) => {
-                const coverUrl = obs.media?.[0]?.url;
+                const coverUrl = obs.media?.[0]?.url || obs.coverMediaUrl || undefined;
+                const photoCount = Math.max(obs.media?.length || 0, obs.mediaCount || 0);
                 const catLabel = obs.category
                   ? OBSERVATION_CATEGORY_LABELS[obs.category]
                   : "기록";
@@ -237,11 +238,18 @@ export const AreaListPage: React.FC<AreaListPageProps> = ({
                     className="p-3.5 rounded-2xl bg-[#0f1826] hover:bg-[#132033] border border-white/[0.08] hover:border-[#62d9f7]/35 transition cursor-pointer flex items-center gap-3.5"
                   >
                     {coverUrl ? (
-                      <img
-                        src={coverUrl}
-                        alt={obs.title}
-                        className="w-20 h-16 md:w-24 md:h-20 rounded-xl object-cover border border-white/10 shrink-0"
-                      />
+                      <div className="relative w-20 h-16 md:w-24 md:h-20 shrink-0">
+                        <img
+                          src={coverUrl}
+                          alt={obs.title}
+                          className="w-full h-full rounded-xl object-cover border border-white/10"
+                        />
+                        {photoCount > 1 && (
+                          <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/75 text-[10px] text-white font-semibold">
+                            +{photoCount - 1}
+                          </span>
+                        )}
+                      </div>
                     ) : (
                       <div className="w-20 h-16 md:w-24 md:h-20 rounded-xl bg-[#0b1320] border border-white/10 shrink-0 flex items-center justify-center text-[11px] text-slate-500">
                         {catLabel}

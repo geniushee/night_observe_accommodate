@@ -96,16 +96,32 @@ export const AreaExplorePanel: React.FC<AreaExplorePanelProps> = ({
                 {firstObs ? (
                   <div
                     onClick={() => onOpenObservationDetail(firstObs)}
-                    className="p-3 rounded-xl bg-[#142033] border border-white/[0.07] hover:border-[#67d7f7]/40 transition cursor-pointer"
+                    className="p-3 rounded-xl bg-[#142033] border border-white/[0.07] hover:border-[#67d7f7]/40 transition cursor-pointer space-y-2"
                   >
-                    <p className="text-[13px] font-semibold text-white line-clamp-1">
-                      {firstObs.title}
-                    </p>
-                    <p className="text-[11px] text-slate-400 mt-1 truncate">
-                      {firstObs.locationName || firstObs.regionTag || "자유 기록"} ·{" "}
-                      {formatUtcToKst(firstObs.observedStartAt)}
-                    </p>
-                    <p className="text-[11px] text-[#67d7f7] mt-1">후기 보기</p>
+                    {(firstObs.media?.[0]?.url || firstObs.coverMediaUrl) && (
+                      <div className="relative h-24 w-full overflow-hidden rounded-lg bg-[#0b1320]">
+                        <img
+                          src={firstObs.media?.[0]?.url || firstObs.coverMediaUrl || ""}
+                          alt={firstObs.title}
+                          className="w-full h-full object-cover"
+                        />
+                        {Math.max(firstObs.media?.length || 0, firstObs.mediaCount || 0) > 1 && (
+                          <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/75 text-[10px] text-white font-semibold">
+                            +{Math.max(firstObs.media?.length || 0, firstObs.mediaCount || 0) - 1}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                    <div>
+                      <p className="text-[13px] font-semibold text-white line-clamp-1">
+                        {firstObs.title}
+                      </p>
+                      <p className="text-[11px] text-slate-400 mt-1 truncate">
+                        {firstObs.locationName || firstObs.regionTag || "자유 기록"} ·{" "}
+                        {formatUtcToKst(firstObs.observedStartAt)}
+                      </p>
+                      <p className="text-[11px] text-[#67d7f7] mt-1">후기 보기</p>
+                    </div>
                   </div>
                 ) : (
                   <div className="p-3 rounded-xl bg-[#142033] border border-white/[0.07] text-[11px] text-slate-400">

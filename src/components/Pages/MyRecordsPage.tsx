@@ -1,10 +1,10 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   OBSERVATION_CATEGORY_LABELS,
   type AuthUser,
   type ObservationItem,
 } from "../../types/mvp";
-import { formatUtcToKst } from "../../utils/api";
+import { fetchObservationDetail, formatUtcToKst } from "../../utils/api";
 import { renderSimpleMarkdown } from "../../utils/markdownLite";
 import { ExternalLink, Pencil, Trash2, UserCheck, X } from "lucide-react";
 
@@ -15,7 +15,7 @@ interface MyRecordsPageProps {
   user: AuthUser | null;
   onRetry: () => void;
   onWriteReview: () => void;
-  onEditObservation: (item: ObservationItem) => void;
+  onEditObservation: (item: ObservationItem) => Promise<void> | void;
   onDeleteObservation: (logId: number) => Promise<void>;
   onGoLogin: () => void;
   onGoProfile: () => void;
@@ -37,9 +37,66 @@ export const MyRecordsPage: React.FC<MyRecordsPageProps> = ({
 }) => {
   const [filter, setFilter] = useState<RecordFilter>("ALL");
   const [selected, setSelected] = useState<ObservationItem | null>(null);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [startingEdit, setStartingEdit] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [deletingId, setDeletingId] = useState<number | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const detailAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      detailAbortRef.current?.abort();
+    };
+  }, []);
+
+  const loadModalDetail = (item: ObservationItem) => {
+    detailAbortRef.current?.abort();
+    const needsDetail =
+      item.media === undefined ||
+      item.content === undefined ||
+      ((item.mediaCount || 0) > 0 && item.media.length === 0);
+
+    if (!needsDetail) {
+      setLoadingDetail(false);
+      setDetailError(null);
+      return;
+    }
+
+    const controller = new AbortController();
+    detailAbortRef.current = controller;
+    setLoadingDetail(true);
+    setDetailError(null);
+
+    fetchObservationDetail(item.id, controller.signal)
+      .then((detail) => {
+        if (controller.signal.aborted) return;
+        setSelected((prev) => (prev && prev.id === detail.id ? detail : prev));
+        setLoadingDetail(false);
+      })
+      .catch((err) => {
+        if ((err as Error).name === "AbortError" || controller.signal.aborted) return;
+        setDetailError(err instanceof Error ? err.message : "상세 내용을 불러오지 못했습니다.");
+        setLoadingDetail(false);
+      });
+  };
+
+  const handleOpenDetail = (item: ObservationItem) => {
+    setConfirmDeleteId(null);
+    setDeleteError(null);
+    setSelected(item);
+    loadModalDetail(item);
+  };
+
+  const handleCloseModal = () => {
+    detailAbortRef.current?.abort();
+    detailAbortRef.current = null;
+    setSelected(null);
+    setLoadingDetail(false);
+    setDetailError(null);
+    setStartingEdit(false);
+  };
 
   const filtered = observations.filter((item) => {
     if (filter === "ALL") return true;
@@ -182,18 +239,15 @@ export const MyRecordsPage: React.FC<MyRecordsPageProps> = ({
           ) : (
             <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
               {filtered.map((item) => {
-                const coverUrl = item.media?.[0]?.url;
+                const coverUrl = item.media?.[0]?.url || item.coverMediaUrl || undefined;
+                const photoCount = Math.max(item.media?.length || 0, item.mediaCount || 0);
                 const catLabel = item.category
                   ? OBSERVATION_CATEGORY_LABELS[item.category]
                   : "기록";
                 return (
                   <article
                     key={item.id}
-                    onClick={() => {
-                      setConfirmDeleteId(null);
-                      setDeleteError(null);
-                      setSelected(item);
-                    }}
+                    onClick={() => handleOpenDetail(item)}
                     className="rounded-2xl bg-[#0f1826] border border-white/[0.08] hover:border-[#62d9f7]/40 overflow-hidden transition cursor-pointer group flex flex-col"
                   >
                     <div className="relative h-44 w-full overflow-hidden bg-[#0b1320] flex items-center justify-center">
@@ -217,9 +271,9 @@ export const MyRecordsPage: React.FC<MyRecordsPageProps> = ({
                           {item.status === "DRAFT" ? "임시저장" : catLabel}
                         </span>
                       </div>
-                      {item.media && item.media.length > 1 && (
+                      {photoCount > 1 && (
                         <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-black/70 text-[10px] text-white">
-                          +{item.media.length - 1}
+                          +{photoCount - 1}
                         </span>
                       )}
                     </div>
@@ -251,7 +305,7 @@ export const MyRecordsPage: React.FC<MyRecordsPageProps> = ({
       {/* 상세 모달 */}
       {selected && (
         <div
-          onClick={() => setSelected(null)}
+          onClick={handleCloseModal}
           className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
         >
           <div
@@ -279,6 +333,23 @@ export const MyRecordsPage: React.FC<MyRecordsPageProps> = ({
                     </div>
                   )}
                 </div>
+              ) : selected.coverMediaUrl ? (
+                <div className="relative">
+                  <img
+                    src={selected.coverMediaUrl}
+                    alt={selected.title}
+                    className="w-full h-56 object-cover"
+                  />
+                  {loadingDetail && (
+                    <span className="absolute bottom-2.5 left-2.5 px-2.5 py-1 rounded-lg bg-[#0b1320]/85 text-[11px] text-[#7be2fb]">
+                      전체 사진 불러오는 중...
+                    </span>
+                  )}
+                </div>
+              ) : loadingDetail ? (
+                <div className="h-32 flex items-center justify-center text-xs text-[#7be2fb]">
+                  상세 내용 불러오는 중...
+                </div>
               ) : (
                 <div className="h-32 flex items-center justify-center text-xs text-slate-500">
                   첨부 사진 없음
@@ -286,7 +357,7 @@ export const MyRecordsPage: React.FC<MyRecordsPageProps> = ({
               )}
               <button
                 type="button"
-                onClick={() => setSelected(null)}
+                onClick={handleCloseModal}
                 aria-label="모달 닫기"
                 className="absolute top-3 right-3 p-1.5 rounded-lg bg-[#0b1320]/85 text-slate-200 hover:text-white cursor-pointer"
               >
@@ -310,7 +381,27 @@ export const MyRecordsPage: React.FC<MyRecordsPageProps> = ({
 
               <h3 className="text-lg font-bold text-white">{selected.title}</h3>
 
-              {selected.content && renderSimpleMarkdown(selected.content)}
+              {loadingDetail && selected.content === undefined ? (
+                <p className="text-xs text-slate-400">본문을 불러오는 중...</p>
+              ) : (
+                selected.content && renderSimpleMarkdown(selected.content)
+              )}
+
+              {detailError && (
+                <div
+                  role="alert"
+                  className="p-3 rounded-xl bg-rose-950/45 border border-rose-500/35 flex items-center justify-between gap-3"
+                >
+                  <p className="text-xs text-rose-200">{detailError}</p>
+                  <button
+                    type="button"
+                    onClick={() => loadModalDetail(selected)}
+                    className="px-2.5 py-1 rounded-lg bg-rose-900/70 text-[11px] font-semibold text-white cursor-pointer shrink-0"
+                  >
+                    다시 시도
+                  </button>
+                </div>
+              )}
 
               {selected.externalUrl && (
                 <div>
@@ -350,15 +441,29 @@ export const MyRecordsPage: React.FC<MyRecordsPageProps> = ({
               <div className="pt-3 border-t border-white/[0.08] flex flex-wrap items-center justify-between gap-2">
                 <button
                   type="button"
-                  onClick={() => {
+                  disabled={loadingDetail || startingEdit}
+                  onClick={async () => {
+                    if (loadingDetail || startingEdit) return;
                     const target = selected;
-                    setSelected(null);
-                    onEditObservation(target);
+                    setStartingEdit(true);
+                    setDetailError(null);
+                    try {
+                      await onEditObservation(target);
+                      handleCloseModal();
+                    } catch (err) {
+                      setDetailError(
+                        err instanceof Error
+                          ? err.message
+                          : "수정할 글 정보를 불러오지 못했습니다. 다시 시도해 주세요."
+                      );
+                    } finally {
+                      setStartingEdit(false);
+                    }
                   }}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#152236] hover:bg-[#1d2f4a] text-xs font-semibold text-white border border-white/10 transition cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#152236] hover:bg-[#1d2f4a] text-xs font-semibold text-white border border-white/10 transition cursor-pointer disabled:opacity-50"
                 >
                   <Pencil className="w-3.5 h-3.5" />
-                  수정하기
+                  {startingEdit ? "불러오는 중..." : "수정하기"}
                 </button>
 
                 {confirmDeleteId === selected.id ? (

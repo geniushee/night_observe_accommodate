@@ -1022,13 +1022,31 @@ export type ObservationUpdateRequest = Partial<
   autoSyncClouds?: boolean;
 };
 
-function normalizeObservationItem(raw: ObservationItem): ObservationItem {
+export function normalizeObservationItem(raw: ObservationItem): ObservationItem {
+  const media = Array.isArray(raw.media)
+    ? raw.media.map((m: ObservationMediaItem) => ({
+        ...m,
+        url: resolveAssetUrl(m.url),
+      }))
+    : undefined;
+
+  const coverMediaUrl =
+    typeof raw.coverMediaUrl === "string" && raw.coverMediaUrl.trim()
+      ? resolveAssetUrl(raw.coverMediaUrl)
+      : raw.coverMediaUrl ?? null;
+
+  const mediaCount =
+    typeof raw.mediaCount === "number"
+      ? raw.mediaCount
+      : media
+        ? media.length
+        : 0;
+
   return {
     ...raw,
-    media: (raw.media || []).map((m: ObservationMediaItem) => ({
-      ...m,
-      url: resolveAssetUrl(m.url),
-    })),
+    coverMediaUrl,
+    mediaCount,
+    ...(media !== undefined ? { media } : {}),
   };
 }
 
