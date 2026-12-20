@@ -11,7 +11,8 @@ export type AppRoute =
   | "review-write"
   | "review-complete"
   | "guide"
-  | "my-records";
+  | "my-records"
+  | "analytics";
 
 export type AreaTab = "stays" | "reviews";
 export type ReviewMode = "quick" | "detailed";
@@ -195,4 +196,74 @@ export interface ReviewDraft {
   removedMediaIds: number[];
   coverIndex: number;
   hadUnsavedPhotosBeforeAuth?: boolean;
+}
+
+export type AdminDashboardWindow = "1h" | "24h" | "7d" | "30d";
+export type AdminDashboardEnvironment = "all" | "development" | "staging" | "production";
+
+export interface AdminEventsDashboardResponse {
+  generatedAt: string;
+  filters: {
+    window: AdminDashboardWindow;
+    environment: AdminDashboardEnvironment;
+    recentLimit: number;
+    bucketUnit: "5m" | "hour" | "day";
+  };
+  summary: {
+    totalEvents: number;
+    uniqueAnonymousUsers: number;
+    uniqueLoggedInUsers: number;
+    uniqueSessions: number;
+    anomaliesTotal: number;
+    rejectedCount: number;
+    conflictCount: number;
+    clockSkewRejectedCount: number;
+    droppedKeysEventsCount: number;
+    acceptanceRatePct: number | null;
+    lastReceivedAt: string | null;
+    avgIngestLatencyMs: number | null;
+  };
+  timeline: Array<{
+    bucketStart: string;
+    label: string;
+    acceptedCount: number;
+    anomalyCount: number;
+  }>;
+  byEvent: Array<{
+    eventName: string;
+    eventVersion: number;
+    service: string;
+    count: number;
+    uniqueSessions: number;
+    sharePct: number;
+  }>;
+  mapLayerV2Breakdown: Array<{
+    changeType: string;
+    layerType: string;
+    count: number;
+  }>;
+  anomalies: Array<{
+    anomalyType: string;
+    errorCode: string;
+    eventName: string | null;
+    count: number;
+    lastOccurredAt: string;
+  }>;
+  recentEvents: Array<{
+    eventId: string;
+    receivedAt: string;
+    occurredAt: string;
+    eventName: string;
+    eventVersion: number;
+    service: string;
+    environment: string;
+    pageName: string;
+    featureName: string | null;
+    tabNo: number;
+    sequenceNo: number;
+    isLoggedIn: boolean;
+    anonymousIdShort: string;
+    droppedKeysCount: number;
+    properties: Record<string, unknown>;
+  }>;
 }

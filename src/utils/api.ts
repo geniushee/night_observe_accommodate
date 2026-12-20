@@ -8,6 +8,9 @@ import type {
   StayUpsertRequest,
 } from "../types/stay";
 import type {
+  AdminDashboardEnvironment,
+  AdminDashboardWindow,
+  AdminEventsDashboardResponse,
   AgeGroupOption,
   AuthMeResponse,
   AuthSessionInfo,
@@ -1164,5 +1167,31 @@ export async function syncObservationClouds(
       signal,
     }
   );
+  return res.json();
+}
+
+/* ===========================
+ * 관리자 NOA 수집 대시보드 API
+ * =========================== */
+
+/** GET /api/admin/events/dashboard */
+export async function fetchEventsDashboard(
+  options: {
+    window?: AdminDashboardWindow;
+    environment?: AdminDashboardEnvironment;
+    recentLimit?: number;
+  } = {},
+  signal?: AbortSignal
+): Promise<AdminEventsDashboardResponse> {
+  const params = new URLSearchParams();
+  params.set("window", options.window ?? "24h");
+  params.set("environment", options.environment ?? "all");
+  const limit = options.recentLimit ?? 20;
+  const clampedLimit = Math.min(50, Math.max(1, Math.round(limit)));
+  params.set("recentLimit", String(clampedLimit));
+
+  const res = await apiFetch(`/api/admin/events/dashboard?${params.toString()}`, {
+    signal,
+  });
   return res.json();
 }

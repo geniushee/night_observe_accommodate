@@ -16,6 +16,7 @@ export const TopNav: React.FC<TopNavProps> = ({ route, user, onNavigate, onLogou
   const isGuideSection = route === "guide";
   const isRecordsSection = route === "my-records";
   const isProfileSection = route === "profile";
+  const isAnalyticsSection = route === "analytics";
 
   // 모바일에서는 자체 헤더가 있는 화면에서 공통 상단바 숨김
   const hideOnMobile =
@@ -72,6 +73,19 @@ export const TopNav: React.FC<TopNavProps> = ({ route, user, onNavigate, onLogou
         >
           내 기록
         </button>
+
+        {user?.role === "ADMIN" && (
+          <button
+            onClick={() => onNavigate("analytics")}
+            className={`transition cursor-pointer ${
+              isAnalyticsSection
+                ? "text-[#67d7f7] font-semibold"
+                : "text-slate-300 hover:text-[#8be4fb]"
+            }`}
+          >
+            로그 현황
+          </button>
+        )}
 
         {user ? (
           <div className="flex items-center gap-2 pl-2 border-l border-white/10">
