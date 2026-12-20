@@ -17,6 +17,7 @@ export * from "./validator";
 export * from "./coalescer";
 export { NoaStorageManager } from "./storage";
 export { NoaAnalyticsClient, type NoaInitOptions, type PageViewInput } from "./client";
+export { routeToNoaPageView } from "./routes";
 
 let singleton: NoaAnalyticsClient = new NoaAnalyticsClient();
 

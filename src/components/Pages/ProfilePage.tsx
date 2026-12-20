@@ -27,6 +27,7 @@ interface ProfilePageProps {
   onLogoutAll: () => Promise<void>;
   onSessionRevokedCurrent: () => void;
   onBackToRecords: () => void;
+  onOpenAnalytics?: () => void;
 }
 
 const GENDER_OPTIONS: Array<{ value: "" | GenderOption; label: string }> = [
@@ -67,6 +68,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   onLogoutAll,
   onSessionRevokedCurrent,
   onBackToRecords,
+  onOpenAnalytics,
 }) => {
   const [nickname, setNickname] = useState(user?.nickname || "");
   const [gender, setGender] = useState<"" | GenderOption>(user?.gender || "");
@@ -290,13 +292,24 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
             내 프로필 · 블로그 · 세션
           </h1>
         </div>
-        <button
-          type="button"
-          onClick={onBackToRecords}
-          className="px-3.5 py-2 rounded-xl bg-[#142033] hover:bg-[#1c2d47] text-xs font-semibold text-slate-200 border border-white/10 transition cursor-pointer shrink-0"
-        >
-          내 기록으로
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {user.role === "ADMIN" && onOpenAnalytics && (
+            <button
+              type="button"
+              onClick={onOpenAnalytics}
+              className="px-3.5 py-2 rounded-xl bg-[#14253b] hover:bg-[#1b324e] text-xs font-semibold text-[#7be2fb] border border-[#67d7f7]/30 transition cursor-pointer"
+            >
+              로그 수집 모니터링 보기
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onBackToRecords}
+            className="px-3.5 py-2 rounded-xl bg-[#142033] hover:bg-[#1c2d47] text-xs font-semibold text-slate-200 border border-white/10 transition cursor-pointer"
+          >
+            내 기록으로
+          </button>
+        </div>
       </div>
 
       {/* 안내 배너 */}

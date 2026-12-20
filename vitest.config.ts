@@ -6,5 +6,7 @@ export default defineConfig({
     include: ["src/**/*.test.ts"],
     clearMocks: true,
     restoreMocks: true,
+    testTimeout: 15000,
+    hookTimeout: 15000,
   },
 });

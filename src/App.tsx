@@ -16,6 +16,7 @@ import { ReviewWritePage } from "./components/Pages/ReviewWritePage";
 import { ReviewCompletePage } from "./components/Pages/ReviewCompletePage";
 import { GuidePage } from "./components/Pages/GuidePage";
 import { MyRecordsPage } from "./components/Pages/MyRecordsPage";
+import { AnalyticsDashboardPage } from "./components/Pages/AnalyticsDashboardPage";
 import {
   ApiError,
   createObservation,
@@ -61,18 +62,19 @@ import {
   API_BASE_URL,
 } from "./utils/api";
 import {
+  flushCoalescersSync,
   generateUuidV4,
   initLayerOpacity,
   initNoaSdk,
   notifyOpacityChange,
   resolveNoaEnvironment,
+  routeToNoaPageView,
   setNoaUserId,
   trackAuthLoginResult,
   trackMapBaseTypeChange,
   trackMapLayerToggle,
   trackPageView,
   UUID_V4_RE,
-  type PageViewInput,
   type SelectionSource,
 } from "./sdk/noa";
 
@@ -83,53 +85,6 @@ const INITIAL_BOOT_PATH = typeof window !== "undefined" ? window.location.pathna
 const INITIAL_BOOT_SEARCH = typeof window !== "undefined" ? window.location.search : "";
 const INITIAL_BOOT_REFERRER = typeof document !== "undefined" ? document.referrer : null;
 const INITIAL_BOOT_ORIGIN = typeof window !== "undefined" ? window.location.origin : null;
-
-function routeToNoaPageView(route: AppRoute, stayId?: string): PageViewInput {
-  switch (route) {
-    case "map":
-      return { eventName: "map_page_view", pageName: "map_explorer", pagePath: "/map" };
-    case "spot-detail":
-      return { eventName: "map_page_view", pageName: "spot_detail", pagePath: "/spot-detail" };
-    case "area-list":
-      return { eventName: "stay_page_view", pageName: "area_list", pagePath: "/area-list" };
-    case "stay-detail":
-      return {
-        eventName: "stay_page_view",
-        pageName: "stay_detail",
-        pagePath: `/stays/${encodeURIComponent(stayId || "unknown")}`,
-      };
-    case "review-location":
-      return {
-        eventName: "review_page_view",
-        pageName: "review_location",
-        pagePath: "/review-location",
-      };
-    case "review-write":
-      return {
-        eventName: "review_page_view",
-        pageName: "review_write",
-        pagePath: "/review-write",
-      };
-    case "review-complete":
-      return {
-        eventName: "review_page_view",
-        pageName: "review_complete",
-        pagePath: "/review-complete",
-      };
-    case "my-records":
-      return {
-        eventName: "review_page_view",
-        pageName: "my_records",
-        pagePath: "/my-records",
-      };
-    case "login":
-      return { eventName: "auth_page_view", pageName: "login", pagePath: "/login" };
-    case "profile":
-      return { eventName: "auth_page_view", pageName: "profile", pagePath: "/profile" };
-    case "guide":
-      return { eventName: "guide_page_view", pageName: "guide", pagePath: "/guide" };
-  }
-}
 
 function routeToPath(route: AppRoute): string {
   switch (route) {
@@ -156,6 +111,7 @@ function pathToRoute(pathOrNext: string | null): AppRoute | null {
     "review-complete",
     "guide",
     "my-records",
+    "analytics",
   ];
   return valid.includes(clean as AppRoute) ? (clean as AppRoute) : null;
 }
@@ -572,10 +528,16 @@ export function App() {
   }, [loadMyObservations, loadPublicObservations]);
 
   useEffect(() => {
+    if (route === "analytics") {
+      flushCoalescersSync();
+      return;
+    }
+    const pv = routeToNoaPageView(route, selectedStay.id);
+    if (!pv) return;
     const viewKey = route === "stay-detail" ? `${route}:${selectedStay.id}` : route;
     if (lastTrackedRouteKeyRef.current === viewKey) return;
     lastTrackedRouteKeyRef.current = viewKey;
-    trackPageView(routeToNoaPageView(route, selectedStay.id));
+    trackPageView(pv);
   }, [route, selectedStay.id]);
 
   // 탭 복귀 시 활성 세션 heartbeat (5분 스로틀)
@@ -1125,6 +1087,7 @@ export function App() {
                 handleNavigate("map");
               }}
               onBackToRecords={() => handleNavigate("my-records")}
+              onOpenAnalytics={() => handleNavigate("analytics")}
             />
           )}
 
@@ -1192,6 +1155,18 @@ export function App() {
                 handleNavigate("login");
               }}
               onGoProfile={() => handleNavigate("profile")}
+            />
+          )}
+
+          {route === "analytics" && (
+            <AnalyticsDashboardPage
+              user={user}
+              onGoLogin={() => {
+                setReturnRouteAfterLogin("analytics");
+                setAuthError(null);
+                handleNavigate("login");
+              }}
+              onBackToMap={() => handleNavigate("map")}
             />
           )}
         </main>
