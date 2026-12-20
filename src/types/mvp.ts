@@ -75,6 +75,7 @@ export const OBSERVATION_CATEGORY_LABELS: Record<ObservationCategory, string> = 
 export interface ObservationMediaItem {
   id: number;
   url: string;
+  isCover?: boolean;
   mimeType?: string;
   width?: number | null;
   height?: number | null;
@@ -103,9 +104,14 @@ export interface ObservationItem {
   skyClarityScore?: number | null;
   bortleSnapshot?: number | null;
   cloudCoveragePctSnapshot?: number | null;
+  avgCloudCoveragePct?: number | null;
+  minCloudCoveragePct?: number | null;
+  coverMediaUrl?: string | null;
+  mediaCount?: number;
   createdAt?: string;
   updatedAt?: string;
   media?: ObservationMediaItem[];
+  cloudAssets?: Array<Record<string, unknown>>;
   author?: PublicAuthor | null;
   isMine?: boolean;
 }

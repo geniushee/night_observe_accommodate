@@ -23,6 +23,7 @@ import {
   deleteObservation,
   deleteObservationMedia,
   fetchMe,
+  fetchObservationDetail,
   fetchObservations,
   fetchSatelliteFrames,
   fetchSatelliteLatest,
@@ -31,7 +32,6 @@ import {
   formatUtcToKst,
   getGoogleLoginUrl,
   getNowKstDateAndTime,
-  isoToKstDateAndTime,
   kstDateTimeToIso,
   logoutAll,
   logoutCurrent,
@@ -44,6 +44,7 @@ import {
 } from "./utils/api";
 import type { LayerBounds } from "./utils/mapLayerManager";
 import { renderSimpleMarkdown } from "./utils/markdownLite";
+import { buildEditDraftFields, needsObservationDetail, resolveObservationDetailForEdit } from "./utils/observationDraft";
 import type { StayItem } from "./types/stay";
 import {
   OBSERVATION_CATEGORY_LABELS,
@@ -407,6 +408,9 @@ export function App() {
   const [loadingMyObservations, setLoadingMyObservations] = useState(false);
   const [myObservationsError, setMyObservationsError] = useState<string | null>(null);
   const [previewObservation, setPreviewObservation] = useState<ObservationItem | null>(null);
+  const [loadingPreviewDetail, setLoadingPreviewDetail] = useState(false);
+  const [previewDetailError, setPreviewDetailError] = useState<string | null>(null);
+  const previewAbortRef = useRef<AbortController | null>(null);
 
   const [reviewDraft, setReviewDraft] = useState<ReviewDraft>(
     () => loadSavedDraft() || createFreshDraft()
@@ -695,42 +699,72 @@ export function App() {
     setSubmitObservationError(null);
   }, []);
 
-  const handleEditObservation = useCallback(
-    (item: ObservationItem) => {
-      const startParts = isoToKstDateAndTime(item.observedStartAt);
-      const endParts = item.observedEndAt ? isoToKstDateAndTime(item.observedEndAt) : null;
-      const hasLoc = Boolean(
-        item.locationName ||
-          (item.lat !== null && item.lat !== undefined && item.lon !== null && item.lon !== undefined)
-      );
-      const nextDraft = createFreshDraft({
-        editingLogId: item.id,
-        title: item.title,
-        content: item.content || "",
-        category: item.category || "general",
-        observedStartDate: startParts.date,
-        observedStartTime: startParts.time,
-        observedEndDate: endParts ? endParts.date : "",
-        observedEndTime: endParts ? endParts.time : "",
-        hasLocation: hasLoc,
-        locationMode: "coordinate",
-        locationName: item.locationName || "",
-        regionShort: item.regionTag || "",
-        lat: item.lat ?? null,
-        lon: item.lon ?? null,
-        stayId: item.stayId ?? null,
-        sourceBlogId: item.sourceBlogId ?? null,
-        externalUrl: item.externalUrl || "",
-        tagsText: (item.tags || []).join(", "),
-        equipmentInfo: item.equipmentInfo || "",
-        skyClarityScore: item.skyClarityScore ?? null,
-        existingMedia: item.media || [],
-        removedMediaIds: [],
-        pendingFiles: [],
+  const handleOpenObservationPreview = useCallback((item: ObservationItem) => {
+    previewAbortRef.current?.abort();
+    setPreviewObservation(item);
+    setPreviewDetailError(null);
+
+    if (!needsObservationDetail(item)) {
+      setLoadingPreviewDetail(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    previewAbortRef.current = controller;
+    setLoadingPreviewDetail(true);
+
+    fetchObservationDetail(item.id, controller.signal)
+      .then((detail) => {
+        if (controller.signal.aborted) return;
+        setPreviewObservation((prev) => (prev && prev.id === detail.id ? detail : prev));
+        setPublicObservations((prev) =>
+          prev.map((obs) => (obs.id === detail.id ? detail : obs))
+        );
+        setLoadingPreviewDetail(false);
+      })
+      .catch((err) => {
+        if ((err as Error).name === "AbortError" || controller.signal.aborted) return;
+        setPreviewDetailError(
+          err instanceof Error ? err.message : "후기 상세 내용을 불러오지 못했습니다."
+        );
+        setLoadingPreviewDetail(false);
       });
-      setReviewDraft(nextDraft);
-      setSubmitObservationError(null);
-      handleNavigate("review-write");
+  }, []);
+
+  const handleCloseObservationPreview = useCallback(() => {
+    previewAbortRef.current?.abort();
+    previewAbortRef.current = null;
+    setPreviewObservation(null);
+    setLoadingPreviewDetail(false);
+    setPreviewDetailError(null);
+  }, []);
+
+  const handleEditObservation = useCallback(
+    async (item: ObservationItem) => {
+      try {
+        const detailed = await resolveObservationDetailForEdit(item);
+        const nextDraft = createFreshDraft(buildEditDraftFields(detailed));
+        setMyObservations((prev) =>
+          prev.map((obs) => (obs.id === detailed.id ? detailed : obs))
+        );
+        setReviewDraft(nextDraft);
+        setSubmitObservationError(null);
+        handleNavigate("review-write");
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          setNoaUserId(null);
+          setUser(null);
+          setReturnRouteAfterLogin("my-records");
+          handleNavigate("login");
+          return;
+        }
+        const msg =
+          err instanceof Error
+            ? err.message
+            : "글 상세 정보를 불러오지 못해 수정 화면으로 이동할 수 없습니다.";
+        setMyObservationsError(msg);
+        throw err instanceof Error ? err : new Error(msg);
+      }
     },
     [handleNavigate]
   );
@@ -1001,7 +1035,7 @@ export function App() {
               stays={stays}
               observations={publicObservations}
               onOpenStayDetail={(stay) => handleOpenStayDetail(stay, "list")}
-              onOpenObservationDetail={setPreviewObservation}
+              onOpenObservationDetail={handleOpenObservationPreview}
               onOpenAreaList={handleOpenAreaList}
             />
           </div>
@@ -1017,7 +1051,7 @@ export function App() {
               stays={stays}
               observations={publicObservations}
               onSelectStay={(stay) => handleOpenStayDetail(stay, "list")}
-              onSelectObservation={setPreviewObservation}
+              onSelectObservation={handleOpenObservationPreview}
               onBackToMap={() => handleNavigate("map")}
             />
           )}
@@ -1046,6 +1080,7 @@ export function App() {
               observations={publicObservations}
               onWriteReviewForSpot={handleStartReviewForSpot}
               onViewNearbyStays={() => handleOpenAreaList("stays")}
+              onSelectObservation={handleOpenObservationPreview}
             />
           )}
 
@@ -1175,7 +1210,7 @@ export function App() {
       {/* 공개 후기 상세 미리보기 모달 (지도 탐색 / 목록에서 클릭 시) */}
       {previewObservation && (
         <div
-          onClick={() => setPreviewObservation(null)}
+          onClick={handleCloseObservationPreview}
           className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
         >
           <div
@@ -1184,11 +1219,42 @@ export function App() {
           >
             <div className="relative bg-[#0b1320]">
               {previewObservation.media && previewObservation.media.length > 0 ? (
-                <img
-                  src={previewObservation.media[0].url}
-                  alt={previewObservation.title}
-                  className="w-full h-52 object-cover"
-                />
+                <div className="grid grid-cols-1 gap-1">
+                  <img
+                    src={previewObservation.media[0].url}
+                    alt={previewObservation.title}
+                    className="w-full h-52 object-cover"
+                  />
+                  {previewObservation.media.length > 1 && (
+                    <div className="grid grid-cols-4 gap-1 p-1">
+                      {previewObservation.media.slice(1).map((m) => (
+                        <img
+                          key={m.id}
+                          src={m.url}
+                          alt="첨부 사진"
+                          className="w-full h-16 object-cover rounded"
+                        />
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ) : previewObservation.coverMediaUrl ? (
+                <div className="relative">
+                  <img
+                    src={previewObservation.coverMediaUrl}
+                    alt={previewObservation.title}
+                    className="w-full h-52 object-cover"
+                  />
+                  {loadingPreviewDetail && (
+                    <span className="absolute bottom-2.5 left-2.5 px-2.5 py-1 rounded-lg bg-[#0b1320]/85 text-[11px] text-[#7be2fb]">
+                      전체 사진 불러오는 중...
+                    </span>
+                  )}
+                </div>
+              ) : loadingPreviewDetail ? (
+                <div className="h-28 flex items-center justify-center text-xs text-[#7be2fb]">
+                  상세 내용 불러오는 중...
+                </div>
               ) : (
                 <div className="h-24 flex items-center justify-center text-xs text-slate-500">
                   첨부 사진 없음
@@ -1196,7 +1262,7 @@ export function App() {
               )}
               <button
                 type="button"
-                onClick={() => setPreviewObservation(null)}
+                onClick={handleCloseObservationPreview}
                 aria-label="모달 닫기"
                 className="absolute top-3 right-3 p-1.5 rounded-lg bg-[#0b1320]/85 text-slate-200 hover:text-white cursor-pointer"
               >
@@ -1229,7 +1295,27 @@ export function App() {
 
               <h3 className="text-lg font-bold text-white">{previewObservation.title}</h3>
 
-              {previewObservation.content && renderSimpleMarkdown(previewObservation.content)}
+              {loadingPreviewDetail && previewObservation.content === undefined ? (
+                <p className="text-xs text-slate-400">본문을 불러오는 중...</p>
+              ) : (
+                previewObservation.content && renderSimpleMarkdown(previewObservation.content)
+              )}
+
+              {previewDetailError && (
+                <div
+                  role="alert"
+                  className="p-3 rounded-xl bg-rose-950/45 border border-rose-500/35 flex items-center justify-between gap-3"
+                >
+                  <p className="text-xs text-rose-200">{previewDetailError}</p>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenObservationPreview(previewObservation)}
+                    className="px-2.5 py-1 rounded-lg bg-rose-900/70 text-[11px] font-semibold text-white cursor-pointer shrink-0"
+                  >
+                    다시 시도
+                  </button>
+                </div>
+              )}
 
               {(previewObservation.externalUrl ||
                 (previewObservation.author?.blogs &&

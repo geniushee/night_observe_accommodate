@@ -13,6 +13,7 @@ interface SpotDetailPageProps {
   observations: ObservationItem[];
   onWriteReviewForSpot: (spot: ObservationSpot) => void;
   onViewNearbyStays: () => void;
+  onSelectObservation?: (obs: ObservationItem) => void;
 }
 
 export const SpotDetailPage: React.FC<SpotDetailPageProps> = ({
@@ -20,6 +21,7 @@ export const SpotDetailPage: React.FC<SpotDetailPageProps> = ({
   observations,
   onWriteReviewForSpot,
   onViewNearbyStays,
+  onSelectObservation,
 }) => {
   // 해당 관측지명/지역명 또는 좌표 인근(약 0.25도 이내)의 공개 후기 필터링, 없으면 최신 공개 후기 표시
   const matched = observations.filter((obs) => {
@@ -102,7 +104,7 @@ export const SpotDetailPage: React.FC<SpotDetailPageProps> = ({
 
                     <h3 className="text-sm font-bold text-white">{item.title}</h3>
 
-                    {item.media && item.media.length > 0 && (
+                    {item.media && item.media.length > 0 ? (
                       <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                         {item.media.map((m) => (
                           <img
@@ -113,9 +115,36 @@ export const SpotDetailPage: React.FC<SpotDetailPageProps> = ({
                           />
                         ))}
                       </div>
+                    ) : (
+                      item.coverMediaUrl && (
+                        <div className="relative w-full sm:w-56 h-32 rounded-lg overflow-hidden border border-white/10">
+                          <img
+                            src={item.coverMediaUrl}
+                            alt={item.title}
+                            className="w-full h-full object-cover"
+                          />
+                          {(item.mediaCount || 0) > 1 && (
+                            <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/75 text-[10px] text-white font-semibold">
+                              +{(item.mediaCount || 0) - 1}
+                            </span>
+                          )}
+                        </div>
+                      )
                     )}
 
                     {item.content && renderSimpleMarkdown(item.content)}
+
+                    {onSelectObservation && (
+                      <div>
+                        <button
+                          type="button"
+                          onClick={() => onSelectObservation(item)}
+                          className="text-xs font-medium text-[#67d7f7] hover:text-[#8be4fb] transition cursor-pointer"
+                        >
+                          상세 · 사진 전체 보기
+                        </button>
+                      </div>
+                    )}
 
                     {(item.externalUrl || (item.author?.blogs && item.author.blogs.length > 0)) && (
                       <div className="flex flex-wrap items-center gap-2 pt-1">
