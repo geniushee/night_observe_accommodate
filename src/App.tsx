@@ -45,6 +45,14 @@ import {
 import type { LayerBounds } from "./utils/mapLayerManager";
 import { renderSimpleMarkdown } from "./utils/markdownLite";
 import { buildEditDraftFields, needsObservationDetail, resolveObservationDetailForEdit } from "./utils/observationDraft";
+import {
+  fetchStaySearchPage,
+  hasViewportChangedSignificantly,
+  mergeUniqueStays,
+  STAY_PAGE_SIZE,
+  type MapViewport,
+  type StaySearchQuery,
+} from "./utils/staySearch";
 import type { StayItem } from "./types/stay";
 import {
   OBSERVATION_CATEGORY_LABELS,
@@ -58,7 +66,7 @@ import {
   type UserBlog,
 } from "./types/mvp";
 import { MOCK_SPOTS, MOCK_STAYS } from "./data/mockData";
-import { ExternalLink, X } from "lucide-react";
+import { ExternalLink, RefreshCw, Search, X } from "lucide-react";
 import {
   API_BASE_URL,
 } from "./utils/api";
@@ -81,6 +89,16 @@ import {
 
 const DRAFT_STORAGE_KEY = "starlight_review_draft_v2";
 const HEARTBEAT_MIN_INTERVAL_MS = 5 * 60 * 1000;
+const DEFAULT_MAP_VIEWPORT: MapViewport = {
+  center: { lat: 37.75, lng: 128.35 },
+  zoom: 7,
+};
+const INITIAL_STAY_SEARCH_QUERY: StaySearchQuery = {
+  scope: "viewport",
+  q: "",
+  maxBortle: undefined,
+  sort: "distance_asc",
+};
 
 const INITIAL_BOOT_PATH = typeof window !== "undefined" ? window.location.pathname : "/";
 const INITIAL_BOOT_SEARCH = typeof window !== "undefined" ? window.location.search : "";
@@ -261,6 +279,8 @@ export function App() {
     return pathToRoute(window.location.pathname) || "map";
   });
 
+  const [hasVisitedMap, setHasVisitedMap] = useState<boolean>(() => route === "map");
+
   const [authError, setAuthError] = useState<string | null>(() => {
     const params = new URLSearchParams(window.location.search);
     const authStatus = params.get("auth");
@@ -396,8 +416,40 @@ export function App() {
     ? activeCloudFrame.cloudCoveragePct
     : fallbackCloudCoveragePct;
 
-  // 도메인 데이터 상태
-  const [stays, setStays] = useState<StayItem[]>(MOCK_STAYS);
+  // 도메인 데이터 상태 (숙소 수동 검색 + 무한 스크롤 페이지네이션)
+  const [mapViewport, setMapViewport] = useState<MapViewport>(DEFAULT_MAP_VIEWPORT);
+  const [searchedViewport, setSearchedViewport] = useState<MapViewport | null>(null);
+  const [mapMovedSinceSearch, setMapMovedSinceSearch] = useState(false);
+  const [staySearchQuery, setStaySearchQuery] = useState<StaySearchQuery>(INITIAL_STAY_SEARCH_QUERY);
+  const [stays, setStays] = useState<StayItem[]>([]);
+  const [staysTotal, setStaysTotal] = useState<number>(0);
+  const [staysHasMore, setStaysHasMore] = useState<boolean>(false);
+  const [staysNextOffset, setStaysNextOffset] = useState<number>(0);
+  const [staysLoading, setStaysLoading] = useState<boolean>(false);
+  const [staysLoadingMore, setStaysLoadingMore] = useState<boolean>(false);
+  const [staysError, setStaysError] = useState<string | null>(null);
+
+  const staySearchAbortRef = useRef<AbortController | null>(null);
+  const cachedDistanceItemsRef = useRef<StayItem[] | undefined>(undefined);
+  const serverFetchedCountRef = useRef<number>(0);
+  const hasInitialStaySearchRef = useRef<boolean>(false);
+  const staySearchSeqRef = useRef<number>(0);
+  const searchedViewportRef = useRef<MapViewport | null>(null);
+  const staySearchQueryRef = useRef<StaySearchQuery>(INITIAL_STAY_SEARCH_QUERY);
+  const staysRef = useRef<StayItem[]>([]);
+
+  useEffect(() => {
+    searchedViewportRef.current = searchedViewport;
+  }, [searchedViewport]);
+
+  useEffect(() => {
+    staySearchQueryRef.current = staySearchQuery;
+  }, [staySearchQuery]);
+
+  useEffect(() => {
+    staysRef.current = stays;
+  }, [stays]);
+
   const [selectedStay, setSelectedStay] = useState<StayItem>(MOCK_STAYS[0]);
   const [staySelectionSource, setStaySelectionSource] = useState<SelectionSource>("other");
   const [selectedSpot, setSelectedSpot] = useState<ObservationSpot>(MOCK_SPOTS[0]);
@@ -567,6 +619,9 @@ export function App() {
   }, [user]);
 
   const handleNavigate = useCallback((next: AppRoute) => {
+    if (next === "map") {
+      setHasVisitedMap(true);
+    }
     setRoute(next);
     window.scrollTo({ top: 0, behavior: "instant" });
   }, []);
@@ -934,10 +989,130 @@ export function App() {
     []
   );
 
-  const handleUpdateTop10Stays = useCallback((fetched: StayItem[]) => {
-    if (fetched.length > 0) {
-      setStays(fetched);
-    }
+  const executeStaySearch = useCallback(
+    async (
+      nextQuery: StaySearchQuery,
+      targetViewport: MapViewport | null,
+      mode: "reset" | "append"
+    ) => {
+      if (mode === "reset") {
+        staySearchAbortRef.current?.abort();
+        cachedDistanceItemsRef.current = undefined;
+        serverFetchedCountRef.current = 0;
+      }
+
+      const controller = new AbortController();
+      staySearchAbortRef.current = controller;
+      const seq = ++staySearchSeqRef.current;
+
+      if (mode === "reset") {
+        setStaysLoading(true);
+        setStaysError(null);
+      } else {
+        setStaysLoadingMore(true);
+      }
+
+      const offset = mode === "reset" ? 0 : staysNextOffset;
+
+      try {
+        const res = await fetchStaySearchPage({
+          query: nextQuery,
+          viewport: targetViewport,
+          offset,
+          pageSize: STAY_PAGE_SIZE,
+          cachedDistanceItems: mode === "append" ? cachedDistanceItemsRef.current : undefined,
+          serverFetchedCount: mode === "append" ? serverFetchedCountRef.current : 0,
+          knownTotal: mode === "append" ? staysTotal : 0,
+          signal: controller.signal,
+        });
+
+        if (controller.signal.aborted || seq !== staySearchSeqRef.current) return;
+
+        cachedDistanceItemsRef.current = res.cachedDistanceItems;
+        serverFetchedCountRef.current = res.serverFetchedCount ?? 0;
+
+        if (mode === "reset") {
+          setStays(res.items);
+          setSearchedViewport(targetViewport);
+          setMapMovedSinceSearch(false);
+        } else {
+          setStays((prev) => mergeUniqueStays(prev, res.items));
+        }
+
+        setStaysTotal(res.total);
+        setStaysHasMore(res.hasMore);
+        setStaysNextOffset(res.nextOffset);
+        setStaysError(null);
+      } catch (err) {
+        if ((err as Error).name === "AbortError" || seq !== staySearchSeqRef.current) return;
+        const msg =
+          err instanceof Error ? err.message : "숙소 목록을 불러오는 중 오류가 발생했습니다.";
+        setStaysError(msg);
+        if (mode === "reset" && staysRef.current.length === 0) {
+          setStays(MOCK_STAYS);
+          setStaysTotal(MOCK_STAYS.length);
+          setStaysHasMore(false);
+          setStaysNextOffset(MOCK_STAYS.length);
+        }
+      } finally {
+        if (seq === staySearchSeqRef.current) {
+          setStaysLoading(false);
+          setStaysLoadingMore(false);
+        }
+      }
+    },
+    [staysNextOffset, staysTotal]
+  );
+
+  const handleViewportChange = useCallback(
+    (vp: MapViewport) => {
+      setMapViewport(vp);
+      if (!hasInitialStaySearchRef.current && vp.bounds) {
+        hasInitialStaySearchRef.current = true;
+        void executeStaySearch(staySearchQueryRef.current, vp, "reset");
+        return;
+      }
+      if (searchedViewportRef.current) {
+        setMapMovedSinceSearch(
+          hasViewportChangedSignificantly(vp, searchedViewportRef.current)
+        );
+      }
+    },
+    [executeStaySearch]
+  );
+
+  const handleSearchCurrentMap = useCallback(() => {
+    const nextQuery: StaySearchQuery = {
+      ...staySearchQueryRef.current,
+      scope: "viewport",
+    };
+    setStaySearchQuery(nextQuery);
+    void executeStaySearch(nextQuery, mapViewport, "reset");
+  }, [executeStaySearch, mapViewport]);
+
+  const handleUpdateStaySearch = useCallback(
+    (patch: Partial<StaySearchQuery>) => {
+      const nextQuery: StaySearchQuery = {
+        ...staySearchQueryRef.current,
+        ...patch,
+      };
+      setStaySearchQuery(nextQuery);
+      const targetViewport = searchedViewportRef.current ?? mapViewport;
+      void executeStaySearch(nextQuery, targetViewport, "reset");
+    },
+    [executeStaySearch, mapViewport]
+  );
+
+  const handleLoadMoreStays = useCallback(() => {
+    if (!staysHasMore || staysLoading || staysLoadingMore) return;
+    const targetViewport = searchedViewportRef.current ?? mapViewport;
+    void executeStaySearch(staySearchQueryRef.current, targetViewport, "append");
+  }, [executeStaySearch, mapViewport, staysHasMore, staysLoading, staysLoadingMore]);
+
+  useEffect(() => {
+    return () => {
+      staySearchAbortRef.current?.abort();
+    };
   }, []);
 
   const isMapRoute = route === "map";
@@ -961,11 +1136,17 @@ export function App() {
         onLogout={handleLogoutCurrent}
       />
 
-      {isMapRoute ? (
-        <main className="relative flex-1 min-h-0 w-full overflow-hidden">
+      {hasVisitedMap && (
+        <main
+          className={
+            isMapRoute ? "relative flex-1 min-h-0 w-full overflow-hidden" : "hidden"
+          }
+          aria-hidden={!isMapRoute}
+        >
           <div className="absolute inset-0 w-full h-full">
             <NaverMap
               clientId={clientId}
+              isVisible={isMapRoute}
               showOverlay={showOverlay}
               opacity={opacity}
               mapType={mapType}
@@ -975,12 +1156,51 @@ export function App() {
               cloudImageUrl={cloudImageUrl}
               cloudBounds={cloudBounds}
               cloudTiles={cloudTiles}
-              onUpdateTop10Stays={handleUpdateTop10Stays}
+              initialCenter={mapViewport.center}
+              initialZoom={mapViewport.zoom}
+              stays={stays}
+              onViewportChange={handleViewportChange}
               selectedStayId={selectedStay?.id ?? null}
               onSelectStay={(stay) => handleOpenStayDetail(stay, "map_marker")}
               onSelectSpot={handleOpenSpotDetail}
               onLightPollutionStatusChange={handleLightPollutionStatusChange}
             />
+          </div>
+
+          {/* 수동 지도 숙소 검색 트리거 (지도 이동 시 자동 초기화 없이 사용자가 원할 때 검색) */}
+          <div className="absolute top-4 left-1/2 -translate-x-1/2 z-30 pointer-events-auto">
+            <button
+              type="button"
+              disabled={staysLoading}
+              onClick={handleSearchCurrentMap}
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs md:text-[13px] transition cursor-pointer backdrop-blur-md border shadow-xl disabled:opacity-70 ${
+                mapMovedSinceSearch
+                  ? "bg-[#62d9f7] hover:bg-[#7be2fb] text-[#07131e] font-bold border-[#7be2fb]"
+                  : "bg-[#0f1826]/92 hover:bg-[#16263d] text-slate-100 font-semibold border-white/15"
+              }`}
+            >
+              {staysLoading ? (
+                <>
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  숙소 검색 중...
+                </>
+              ) : mapMovedSinceSearch ? (
+                <>
+                  <Search className="w-3.5 h-3.5" />
+                  이 지도에서 숙소 검색
+                </>
+              ) : (
+                <>
+                  <Search className="w-3.5 h-3.5 text-[#62d9f7]" />
+                  <span>현재 지도 다시 검색</span>
+                  {staysTotal > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-[#16273d] text-[#7be2fb] text-[10px] font-mono">
+                      {stays.length}/{staysTotal}
+                    </span>
+                  )}
+                </>
+              )}
+            </button>
           </div>
 
           <div className="md:absolute md:top-5 md:right-5 md:z-30">
@@ -1036,8 +1256,17 @@ export function App() {
 
           <div className="md:absolute md:bottom-5 md:right-5 md:z-30">
             <AreaExplorePanel
+              isVisible={isMapRoute}
               stays={stays}
               observations={publicObservations}
+              totalStays={staysTotal}
+              hasMoreStays={staysHasMore}
+              loadingStays={staysLoading}
+              loadingMoreStays={staysLoadingMore}
+              staysError={staysError}
+              searchState={staySearchQuery}
+              onSearchStays={handleUpdateStaySearch}
+              onLoadMoreStays={handleLoadMoreStays}
               onOpenStayDetail={(stay) => handleOpenStayDetail(stay, "list")}
               onOpenObservationDetail={handleOpenObservationPreview}
               onOpenAreaList={handleOpenAreaList}
@@ -1046,7 +1275,9 @@ export function App() {
 
           <LegendPanel isOpen={isLegendOpen} onClose={() => setIsLegendOpen(false)} />
         </main>
-      ) : (
+      )}
+
+      {!isMapRoute && (
         <main className="flex-1 w-full">
           {route === "area-list" && (
             <AreaListPage
@@ -1054,6 +1285,15 @@ export function App() {
               onChangeTab={setAreaTab}
               stays={stays}
               observations={publicObservations}
+              totalStays={staysTotal}
+              hasMoreStays={staysHasMore}
+              loadingStays={staysLoading}
+              loadingMoreStays={staysLoadingMore}
+              staysError={staysError}
+              searchState={staySearchQuery}
+              hasSearchedBounds={Boolean(searchedViewport?.bounds)}
+              onSearchStays={handleUpdateStaySearch}
+              onLoadMoreStays={handleLoadMoreStays}
               onSelectStay={(stay) => handleOpenStayDetail(stay, "list")}
               onSelectObservation={handleOpenObservationPreview}
               onBackToMap={() => handleNavigate("map")}

@@ -795,23 +795,26 @@ export function normalizeStayItem(raw: Record<string, unknown> | StayItem): Stay
 
 /** GET /api/stays */
 export async function fetchStaysList(
-  options: {
+  options: BboxQuery & {
     maxBortle?: number;
     evalYear?: number;
     minSkyScore?: number;
     regionTag?: string;
     q?: string;
+    sort?: "bortle_asc" | "sky_score_desc";
     limit?: number;
     offset?: number;
   } = {},
   signal?: AbortSignal
 ): Promise<StayListResponse> {
   const params = new URLSearchParams();
+  appendBboxParams(params, options);
   if (options.maxBortle !== undefined) params.set("max_bortle", String(options.maxBortle));
   if (options.evalYear !== undefined) params.set("eval_year", String(options.evalYear));
   if (options.minSkyScore !== undefined) params.set("min_sky_score", String(options.minSkyScore));
   if (options.regionTag) params.set("region_tag", options.regionTag);
   if (options.q) params.set("q", options.q);
+  if (options.sort) params.set("sort", options.sort);
   if (options.limit !== undefined) params.set("limit", String(options.limit));
   if (options.offset !== undefined) params.set("offset", String(options.offset));
 

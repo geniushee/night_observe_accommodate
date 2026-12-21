@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import type { StayItem } from "../../types/stay";
 import {
   OBSERVATION_CATEGORY_LABELS,
@@ -12,6 +12,12 @@ import {
   getStayBortleGrade,
   isValidLpValue,
 } from "../../utils/lightPollution";
+import {
+  mergeUniqueStays,
+  STAY_PAGE_SIZE,
+  type StaySearchQuery,
+  type StaySortMode,
+} from "../../utils/staySearch";
 import { ChevronRight, ExternalLink, Search } from "lucide-react";
 
 interface AreaListPageProps {
@@ -22,6 +28,15 @@ interface AreaListPageProps {
   onSelectStay: (stay: StayItem) => void;
   onSelectObservation: (obs: ObservationItem) => void;
   onBackToMap: () => void;
+  totalStays?: number;
+  hasMoreStays?: boolean;
+  loadingStays?: boolean;
+  loadingMoreStays?: boolean;
+  staysError?: string | null;
+  searchState?: StaySearchQuery;
+  hasSearchedBounds?: boolean;
+  onSearchStays?: (patch: Partial<StaySearchQuery>) => void;
+  onLoadMoreStays?: () => void;
 }
 
 export const AreaListPage: React.FC<AreaListPageProps> = ({
@@ -32,12 +47,52 @@ export const AreaListPage: React.FC<AreaListPageProps> = ({
   onSelectStay,
   onSelectObservation,
   onBackToMap,
+  totalStays,
+  hasMoreStays = false,
+  loadingStays = false,
+  loadingMoreStays = false,
+  staysError = null,
+  searchState,
+  hasSearchedBounds = false,
+  onSearchStays,
+  onLoadMoreStays,
 }) => {
-  const [query, setQuery] = useState("");
-  const [maxBortle, setMaxBortle] = useState<number | undefined>(undefined);
+  const isControlled = Boolean(onSearchStays);
+
+  // Controlled mode text input (debounced to onSearchStays)
+  const [controlledQueryInput, setControlledQueryInput] = useState(searchState?.q ?? "");
+  const isFirstControlledRender = useRef(true);
+
+  useEffect(() => {
+    setControlledQueryInput(searchState?.q ?? "");
+  }, [searchState?.q]);
+
+  useEffect(() => {
+    if (!isControlled || !onSearchStays) return;
+    if (isFirstControlledRender.current) {
+      isFirstControlledRender.current = false;
+      return;
+    }
+    const trimmed = controlledQueryInput.trim();
+    if (trimmed === (searchState?.q ?? "").trim()) return;
+    const timer = window.setTimeout(() => {
+      onSearchStays({ q: trimmed });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [controlledQueryInput, isControlled, onSearchStays, searchState?.q]);
+
+  // Standalone fallback state (when rendered without App-level search controller)
+  const [localQuery, setLocalQuery] = useState("");
+  const [localMaxBortle, setLocalMaxBortle] = useState<number | undefined>(undefined);
+  const [localSort, setLocalSort] = useState<StaySortMode>("bortle_asc");
   const [searchedStays, setSearchedStays] = useState<StayItem[] | null>(null);
-  const [isSearching, setIsSearching] = useState(false);
+  const [localTotal, setLocalTotal] = useState<number>(0);
+  const [localHasMore, setLocalHasMore] = useState(false);
+  const [isLocalSearching, setIsLocalSearching] = useState(false);
+  const [isLocalLoadingMore, setIsLocalLoadingMore] = useState(false);
   const [failedImageIds, setFailedImageIds] = useState<Set<string>>(() => new Set());
+
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
 
   const markImageFailed = (stayId: string) => {
     setFailedImageIds((prev) => {
@@ -49,26 +104,32 @@ export const AreaListPage: React.FC<AreaListPageProps> = ({
   };
 
   useEffect(() => {
-    const trimmed = query.trim();
-    if (!trimmed && maxBortle === undefined) {
+    if (isControlled) return;
+    const trimmed = localQuery.trim();
+    if (!trimmed && localMaxBortle === undefined && localSort === "bortle_asc") {
       setSearchedStays(null);
-      setIsSearching(false);
+      setLocalHasMore(false);
+      setIsLocalSearching(false);
       return;
     }
 
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
-      setIsSearching(true);
+      setIsLocalSearching(true);
       fetchStaysList(
         {
           q: trimmed || undefined,
-          maxBortle,
-          limit: 20,
+          maxBortle: localMaxBortle,
+          sort: localSort === "sky_score_desc" ? "sky_score_desc" : "bortle_asc",
+          limit: STAY_PAGE_SIZE,
+          offset: 0,
         },
         controller.signal
       )
         .then((res) => {
           setSearchedStays(res.items);
+          setLocalTotal(res.total);
+          setLocalHasMore(res.items.length > 0 && res.items.length < res.total);
         })
         .catch((err) => {
           if ((err as Error).name === "AbortError") return;
@@ -78,13 +139,15 @@ export const AreaListPage: React.FC<AreaListPageProps> = ({
               s.title.toLowerCase().includes(trimmed.toLowerCase()) ||
               (s.addr1 || "").toLowerCase().includes(trimmed.toLowerCase());
             const matchBortle =
-              maxBortle === undefined || (s.bortle !== null && s.bortle <= maxBortle);
+              localMaxBortle === undefined || (s.bortle !== null && s.bortle <= localMaxBortle);
             return matchText && matchBortle;
           });
           setSearchedStays(localFiltered);
+          setLocalTotal(localFiltered.length);
+          setLocalHasMore(false);
         })
         .finally(() => {
-          setIsSearching(false);
+          setIsLocalSearching(false);
         });
     }, 250);
 
@@ -92,16 +155,87 @@ export const AreaListPage: React.FC<AreaListPageProps> = ({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [query, maxBortle, stays]);
+  }, [isControlled, localQuery, localMaxBortle, localSort, stays]);
 
-  const displayedStays = searchedStays ?? stays;
+  const handleStandaloneLoadMore = () => {
+    if (!localHasMore || isLocalLoadingMore || !searchedStays) return;
+    setIsLocalLoadingMore(true);
+    fetchStaysList({
+      q: localQuery.trim() || undefined,
+      maxBortle: localMaxBortle,
+      sort: localSort === "sky_score_desc" ? "sky_score_desc" : "bortle_asc",
+      limit: STAY_PAGE_SIZE,
+      offset: searchedStays.length,
+    })
+      .then((res) => {
+        setSearchedStays((prev) => {
+          const merged = mergeUniqueStays(prev ?? [], res.items);
+          setLocalHasMore(res.items.length > 0 && merged.length < res.total);
+          return merged;
+        });
+        setLocalTotal(res.total);
+      })
+      .catch(() => {
+        setLocalHasMore(false);
+      })
+      .finally(() => {
+        setIsLocalLoadingMore(false);
+      });
+  };
+
+  const displayedStays = isControlled ? stays : (searchedStays ?? stays);
+  const resolvedTotal = isControlled
+    ? (totalStays ?? stays.length)
+    : searchedStays !== null
+      ? localTotal
+      : stays.length;
+  const resolvedHasMore = isControlled ? hasMoreStays : localHasMore;
+  const resolvedLoading = isControlled ? loadingStays : isLocalSearching;
+  const resolvedLoadingMore = isControlled ? loadingMoreStays : isLocalLoadingMore;
+  const activeQueryText = isControlled ? controlledQueryInput : localQuery;
+  const activeMaxBortle = isControlled ? searchState?.maxBortle : localMaxBortle;
+  const activeSort: StaySortMode = isControlled
+    ? (searchState?.sort ?? "distance_asc")
+    : localSort;
+  const activeScope = searchState?.scope ?? "viewport";
+
+  const triggerLoadMore = isControlled ? onLoadMoreStays : handleStandaloneLoadMore;
+
+  // 무한 스크롤 IntersectionObserver
+  useEffect(() => {
+    if (
+      activeTab !== "stays" ||
+      !resolvedHasMore ||
+      resolvedLoading ||
+      resolvedLoadingMore ||
+      !triggerLoadMore ||
+      typeof IntersectionObserver === "undefined"
+    ) {
+      return;
+    }
+    const sentinel = sentinelRef.current;
+    if (!sentinel) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          triggerLoadMore();
+        }
+      },
+      { rootMargin: "200px" }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [activeTab, resolvedHasMore, resolvedLoading, resolvedLoadingMore, triggerLoadMore]);
+
+  const remainingCount = Math.max(0, resolvedTotal - displayedStays.length);
 
   return (
     <div className="w-full max-w-3xl mx-auto px-4 md:px-6 pt-5 pb-24 md:pb-12">
       <div className="flex items-start justify-between gap-4">
         <div>
           <h1 className="text-xl md:text-2xl font-bold text-white tracking-tight">이 지역 둘러보기</h1>
-          <p className="text-xs md:text-sm text-slate-400 mt-1">직전에 본 지도 범위 및 최신 후기</p>
+          <p className="text-xs md:text-sm text-slate-400 mt-1">검색된 숙소 목록 및 최신 관측 후기</p>
         </div>
         <button
           onClick={onBackToMap}
@@ -120,7 +254,7 @@ export const AreaListPage: React.FC<AreaListPageProps> = ({
               : "bg-[#121c2c] text-slate-300 border border-white/[0.08] hover:text-white"
           }`}
         >
-          주변 숙소
+          주변 숙소{resolvedTotal > 0 ? ` (${resolvedTotal})` : ""}
         </button>
         <button
           onClick={() => onChangeTab("reviews")}
@@ -136,51 +270,158 @@ export const AreaListPage: React.FC<AreaListPageProps> = ({
 
       {activeTab === "stays" ? (
         <section className="mt-6">
-          <div className="mb-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-            <div>
-              <h2 className="text-base font-bold text-white">주변 숙소</h2>
-              <p className="text-xs text-slate-400 mt-0.5">
-                {searchedStays !== null ? "검색 및 필터 결과" : "지도 중심 가까운 순"}
-              </p>
+          <div className="mb-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <div>
+                <h2 className="text-base font-bold text-white">숙소 검색 결과</h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  총 {resolvedTotal}건 중 {displayedStays.length}건 표시
+                  {isControlled
+                    ? ` · ${activeScope === "viewport" ? "선택 지도 범위" : "전국 전체"}`
+                    : ""}
+                </p>
+              </div>
+
+              {(isControlled || hasSearchedBounds) && onSearchStays && (
+                <div className="inline-flex rounded-xl bg-[#0f1826] p-1 border border-white/10 self-start">
+                  <button
+                    type="button"
+                    onClick={() => onSearchStays({ scope: "viewport" })}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer ${
+                      activeScope === "viewport"
+                        ? "bg-[#162b42] text-[#7be2fb]"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    선택 지도 범위
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSearchStays({ scope: "all" })}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer ${
+                      activeScope === "all"
+                        ? "bg-[#162b42] text-[#7be2fb]"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    전국 전체
+                  </button>
+                </div>
+              )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative flex-1 min-w-[160px] sm:w-52">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+              <div className="relative flex-1">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
+                  value={activeQueryText}
+                  onChange={(e) => {
+                    if (isControlled) {
+                      setControlledQueryInput(e.target.value);
+                    } else {
+                      setLocalQuery(e.target.value);
+                    }
+                  }}
                   placeholder="숙소명 · 주소 검색"
-                  className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-[#0f1826] text-xs text-white placeholder:text-slate-500 border border-white/10 focus:outline-none focus:border-[#62d9f7]"
+                  className="w-full pl-8 pr-3 py-2 rounded-xl bg-[#0f1826] text-xs text-white placeholder:text-slate-500 border border-white/10 focus:outline-none focus:border-[#62d9f7]"
                 />
               </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                {[3, 4, 5].map((level) => (
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: "distance_asc", label: "중심 가까운 순" },
+                    { id: "bortle_asc", label: "광공해 낮은 순" },
+                    { id: "sky_score_desc", label: "밤하늘 점수 순" },
+                  ] as const
+                ).map((opt) => (
                   <button
-                    key={level}
+                    key={opt.id}
                     type="button"
-                    onClick={() => setMaxBortle((prev) => (prev === level ? undefined : level))}
+                    onClick={() => {
+                      if (isControlled && onSearchStays) {
+                        onSearchStays({ sort: opt.id });
+                      } else {
+                        setLocalSort(opt.id);
+                      }
+                    }}
                     className={`px-2.5 py-1.5 rounded-xl text-[11px] font-semibold border transition cursor-pointer shrink-0 ${
-                      maxBortle === level
+                      activeSort === opt.id
                         ? "bg-[#162b42] text-[#7be2fb] border-[#67d7f7]/40"
                         : "bg-[#0f1826] text-slate-400 border-white/10 hover:text-slate-200"
                     }`}
                   >
-                    Bortle ≤ {level}
+                    {opt.label}
                   </button>
                 ))}
               </div>
             </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  if (isControlled && onSearchStays) {
+                    onSearchStays({ maxBortle: undefined });
+                  } else {
+                    setLocalMaxBortle(undefined);
+                  }
+                }}
+                className={`px-2.5 py-1.5 rounded-xl text-[11px] font-semibold border transition cursor-pointer shrink-0 ${
+                  activeMaxBortle === undefined
+                    ? "bg-[#162b42] text-[#7be2fb] border-[#67d7f7]/40"
+                    : "bg-[#0f1826] text-slate-400 border-white/10 hover:text-slate-200"
+                }`}
+              >
+                전체 (1~9)
+              </button>
+              {[3, 4, 5, 6].map((level) => (
+                <button
+                  key={level}
+                  type="button"
+                  onClick={() => {
+                    const nextVal = activeMaxBortle === level ? undefined : level;
+                    if (isControlled && onSearchStays) {
+                      onSearchStays({ maxBortle: nextVal });
+                    } else {
+                      setLocalMaxBortle(nextVal);
+                    }
+                  }}
+                  className={`px-2.5 py-1.5 rounded-xl text-[11px] font-semibold border transition cursor-pointer shrink-0 ${
+                    activeMaxBortle === level
+                      ? "bg-[#162b42] text-[#7be2fb] border-[#67d7f7]/40"
+                      : "bg-[#0f1826] text-slate-400 border-white/10 hover:text-slate-200"
+                  }`}
+                >
+                  Bortle ≤ {level}
+                </button>
+              ))}
+            </div>
           </div>
 
-          {isSearching ? (
+          {staysError && (
+            <div className="mb-3 p-3 rounded-xl bg-rose-950/40 border border-rose-500/30 text-xs text-rose-200">
+              {staysError}
+            </div>
+          )}
+
+          {resolvedLoading && displayedStays.length === 0 ? (
             <div className="p-8 rounded-2xl bg-[#0f1826] border border-white/[0.08] text-center text-xs text-slate-400">
               숙소 목록을 조회하는 중...
             </div>
           ) : displayedStays.length === 0 ? (
-            <div className="p-8 rounded-2xl bg-[#0f1826] border border-white/[0.08] text-center text-xs text-slate-400">
-              조건에 맞는 숙소가 없어요.
+            <div className="p-8 rounded-2xl bg-[#0f1826] border border-white/[0.08] text-center space-y-3">
+              <p className="text-xs text-slate-400">조건에 맞는 숙소가 없어요.</p>
+              {isControlled && onSearchStays && activeScope === "viewport" && (
+                <button
+                  type="button"
+                  onClick={() => onSearchStays({ scope: "all" })}
+                  className="px-4 py-2 rounded-xl bg-[#62d9f7] hover:bg-[#7be2fb] text-[#07131e] text-xs font-bold transition cursor-pointer"
+                >
+                  전국 전체에서 검색하기
+                </button>
+              )}
             </div>
           ) : (
             <div className="space-y-3">
@@ -260,6 +501,25 @@ export const AreaListPage: React.FC<AreaListPageProps> = ({
                   </div>
                 );
               })}
+
+              {/* 무한 스크롤 센티넬 & 수동 더 보기 버튼 */}
+              <div ref={sentinelRef} className="pt-2 text-center">
+                {resolvedLoadingMore ? (
+                  <p className="text-xs text-[#7be2fb] py-3">추가 숙소를 불러오는 중...</p>
+                ) : resolvedHasMore && triggerLoadMore ? (
+                  <button
+                    type="button"
+                    onClick={triggerLoadMore}
+                    className="w-full py-2.5 rounded-xl bg-[#142033] hover:bg-[#1a2b44] text-xs font-semibold text-[#7be2fb] border border-[#67d7f7]/25 transition cursor-pointer"
+                  >
+                    더 불러오기{remainingCount > 0 ? ` (남은 ${remainingCount}건)` : ""}
+                  </button>
+                ) : (
+                  <p className="text-xs text-slate-500 py-2">
+                    검색된 숙소를 모두 불러왔습니다.
+                  </p>
+                )}
+              </div>
             </div>
           )}
         </section>
