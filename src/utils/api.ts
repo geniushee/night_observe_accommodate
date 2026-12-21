@@ -696,25 +696,125 @@ export async function fetchSatelliteDayManifest(
   return res.json();
 }
 
+const TOUR_IMAGE_HTTP_RE = /^http:\/\/tong\.visitkorea\.or\.kr\//i;
+
+/**
+ * 숙소 썸네일 URL 정규화
+ * - TourAPI `http://tong.visitkorea.or.kr/...` -> `https://` 업그레이드 (Mixed Content 방지)
+ * - 상대 경로 또는 내부 스토리지 URL은 `resolveAssetUrl`로 정규화
+ */
+export function normalizeStayImageUrl(rawUrl?: string | null): string {
+  if (typeof rawUrl !== "string") return "";
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "";
+  if (TOUR_IMAGE_HTTP_RE.test(trimmed)) {
+    return trimmed.replace(/^http:\/\//i, "https://");
+  }
+  return resolveAssetUrl(trimmed);
+}
+
+function toFiniteNumberOrNull(val: unknown): number | null {
+  return typeof val === "number" && Number.isFinite(val) ? val : null;
+}
+
+/**
+ * 백엔드 `/api/stays*` 응답(camelCase: `firstImage`, `areaCode`, `sigunguCode`, 숫자 `id`) 및
+ * 레거시 JSON(`firstimage`, `areacode`, `sigungucode`)을 단일 `StayItem` 형태로 정규화
+ */
+export function normalizeStayItem(raw: Record<string, unknown> | StayItem): StayItem {
+  const r = raw as Record<string, unknown>;
+  const firstImage = normalizeStayImageUrl(
+    (r.firstImage ?? r.firstimage) as string | null | undefined
+  );
+  const areaCode = String(r.areaCode ?? r.areacode ?? "").trim();
+  const sigunguCode = String(r.sigunguCode ?? r.sigungucode ?? "").trim();
+  const distanceKm = toFiniteNumberOrNull(r.distanceKm);
+
+  const rawSummary = r.reviewSummary as
+    | { count?: unknown; avgRating?: unknown; avgSkyClarity?: unknown }
+    | null
+    | undefined;
+  const reviewSummary =
+    rawSummary && typeof rawSummary === "object"
+      ? {
+          count: typeof rawSummary.count === "number" ? rawSummary.count : 0,
+          avgRating: toFiniteNumberOrNull(rawSummary.avgRating),
+          avgSkyClarity: toFiniteNumberOrNull(rawSummary.avgSkyClarity),
+        }
+      : null;
+
+  const reviewCount =
+    typeof r.reviewCount === "number"
+      ? r.reviewCount
+      : reviewSummary
+        ? reviewSummary.count
+        : undefined;
+  const avgRating =
+    r.avgRating !== undefined
+      ? toFiniteNumberOrNull(r.avgRating)
+      : reviewSummary
+        ? reviewSummary.avgRating
+        : undefined;
+
+  return {
+    id: String(r.id ?? ""),
+    externalContentId:
+      typeof r.externalContentId === "string" && r.externalContentId
+        ? r.externalContentId
+        : undefined,
+    title: typeof r.title === "string" ? r.title : "",
+    addr1: typeof r.addr1 === "string" ? r.addr1 : "",
+    addr2: typeof r.addr2 === "string" ? r.addr2 : "",
+    tel: typeof r.tel === "string" ? r.tel : "",
+    firstImage,
+    firstimage: firstImage,
+    lat: typeof r.lat === "number" && Number.isFinite(r.lat) ? r.lat : 0,
+    lon: typeof r.lon === "number" && Number.isFinite(r.lon) ? r.lon : 0,
+    lpValue: toFiniteNumberOrNull(r.lpValue),
+    lpEvalYear: toFiniteNumberOrNull(r.lpEvalYear),
+    bortle: toFiniteNumberOrNull(r.bortle),
+    bortleName: typeof r.bortleName === "string" ? r.bortleName : "",
+    skyScore: toFiniteNumberOrNull(r.skyScore),
+    regionTag: typeof r.regionTag === "string" ? r.regionTag : "",
+    areaCode,
+    sigunguCode,
+    areacode: areaCode,
+    sigungucode: sigunguCode,
+    naverPlaceId: typeof r.naverPlaceId === "string" ? r.naverPlaceId : null,
+    naverMapUrl: typeof r.naverMapUrl === "string" && r.naverMapUrl ? r.naverMapUrl : undefined,
+    naverMapAppUrl:
+      typeof r.naverMapAppUrl === "string" && r.naverMapAppUrl ? r.naverMapAppUrl : undefined,
+    evaluatedAt: typeof r.evaluatedAt === "string" ? r.evaluatedAt : null,
+    updatedAt: typeof r.updatedAt === "string" ? r.updatedAt : null,
+    ...(distanceKm !== null ? { distanceKm } : {}),
+    reviewSummary,
+    ...(reviewCount !== undefined ? { reviewCount } : {}),
+    ...(avgRating !== undefined ? { avgRating } : {}),
+  };
+}
+
 /** GET /api/stays */
 export async function fetchStaysList(
-  options: {
+  options: BboxQuery & {
     maxBortle?: number;
     evalYear?: number;
     minSkyScore?: number;
     regionTag?: string;
     q?: string;
+    sort?: "bortle_asc" | "sky_score_desc";
     limit?: number;
     offset?: number;
   } = {},
   signal?: AbortSignal
 ): Promise<StayListResponse> {
   const params = new URLSearchParams();
+  appendBboxParams(params, options);
   if (options.maxBortle !== undefined) params.set("max_bortle", String(options.maxBortle));
   if (options.evalYear !== undefined) params.set("eval_year", String(options.evalYear));
   if (options.minSkyScore !== undefined) params.set("min_sky_score", String(options.minSkyScore));
   if (options.regionTag) params.set("region_tag", options.regionTag);
   if (options.q) params.set("q", options.q);
+  if (options.sort) params.set("sort", options.sort);
   if (options.limit !== undefined) params.set("limit", String(options.limit));
   if (options.offset !== undefined) params.set("offset", String(options.offset));
 
@@ -724,10 +824,11 @@ export async function fetchStaysList(
     throw new Error(`숙소 목록 API 응답 오류 (${res.status})`);
   }
   const data = await res.json();
+  const rawItems = Array.isArray(data.items) ? data.items : [];
   return {
     total: data.total ?? 0,
-    count: data.count ?? (data.items?.length || 0),
-    items: data.items || [],
+    count: data.count ?? rawItems.length,
+    items: rawItems.map(normalizeStayItem),
   };
 }
 
@@ -745,7 +846,7 @@ export async function upsertStay(
   if (!res.ok) {
     throw new Error(`숙소 등록/수정 API 응답 오류 (${res.status})`);
   }
-  return res.json();
+  return normalizeStayItem(await res.json());
 }
 
 /** GET /api/stays/nearby */
@@ -772,7 +873,8 @@ export async function fetchNearbyStays(
   if (!res.ok) {
     throw new Error(`숙소 API 응답 오류 (${res.status})`);
   }
-  return res.json();
+  const data = await res.json();
+  return Array.isArray(data) ? data.map(normalizeStayItem) : [];
 }
 
 /** GET /api/stays/{stay_id} */
@@ -783,7 +885,7 @@ export async function fetchStayDetail(stayId: string, signal?: AbortSignal): Pro
   if (!res.ok) {
     throw new Error(`숙소 상세 API 응답 오류 (${res.status})`);
   }
-  return res.json();
+  return normalizeStayItem(await res.json());
 }
 
 /** GET /api/stays/{stay_id}/reviews */

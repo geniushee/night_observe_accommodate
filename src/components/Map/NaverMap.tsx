@@ -3,11 +3,11 @@ import { loadNaverMapScript } from "../../utils/naverMapLoader";
 import {
   fetchLayersConfig,
   fetchLightPollutionTiles,
-  fetchNearbyStays,
   fetchViirsLatest,
   type AssetTileItem,
   type BboxQuery,
 } from "../../utils/api";
+import type { MapViewport } from "../../utils/staySearch";
 import {
   MapLayerHub,
   DynamicTileListLayer,
@@ -23,10 +23,27 @@ import {
   setMapInitialSnapshot,
 } from "../../sdk/noa";
 import { MockMapCanvas } from "./MockMapCanvas";
+import {
+  formatBortleDescription,
+  formatBortleShort,
+  getBortleMeta,
+  getStayBortleGrade,
+  isValidLpValue,
+} from "../../utils/lightPollution";
 import { Sparkles } from "lucide-react";
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
 
 interface NaverMapProps {
   clientId: string;
+  isVisible?: boolean;
   showOverlay: boolean;
   opacity: number;
   mapType: string;
@@ -38,8 +55,10 @@ interface NaverMapProps {
   cloudTiles?: AssetTileItem[];
   initialCenter?: { lat: number; lng: number };
   initialZoom?: number;
+  stays?: StayItem[];
   onCenterChange?: (center: { lat: number; lng: number }) => void;
   onZoomChange?: (zoom: number) => void;
+  onViewportChange?: (viewport: MapViewport) => void;
   onUpdateTop10Stays?: (stays: StayItem[]) => void;
   selectedStayId?: string | null;
   onSelectStay?: (stay: StayItem) => void;
@@ -49,6 +68,7 @@ interface NaverMapProps {
 
 export const NaverMap: React.FC<NaverMapProps> = ({
   clientId,
+  isVisible = true,
   showOverlay,
   opacity,
   mapType,
@@ -60,9 +80,10 @@ export const NaverMap: React.FC<NaverMapProps> = ({
   cloudTiles,
   initialCenter = { lat: 37.75, lng: 128.35 },
   initialZoom = 7,
+  stays = [],
   onCenterChange,
   onZoomChange,
-  onUpdateTop10Stays,
+  onViewportChange,
   selectedStayId,
   onSelectStay,
   onSelectSpot,
@@ -79,6 +100,8 @@ export const NaverMap: React.FC<NaverMapProps> = ({
   // 지도 현재 위치 및 줌 배율 추적 (레이어 전환 등 상태 변경 시 위치 리셋 방지)
   const currentCenterRef = useRef<{ lat: number; lng: number }>(initialCenter);
   const currentZoomRef = useRef<number>(initialZoom);
+  const isVisibleRef = useRef<boolean>(isVisible);
+  isVisibleRef.current = isVisible;
 
   // 독립된 레이어 관리자 허브 (타일셋, NASA Black Marble 등 모든 오버레이 레이어 총괄)
   const layerHubRef = useRef<MapLayerHub | null>(null);
@@ -222,61 +245,75 @@ export const NaverMap: React.FC<NaverMapProps> = ({
   }, [getLayerHub]);
 
   // 부모 상태 및 콜백 참조를 ref로 보관하여 불필요한 useEffect/지도 재초기화 방지
-  const onUpdateTop10StaysRef = useRef(onUpdateTop10Stays);
-  onUpdateTop10StaysRef.current = onUpdateTop10Stays;
-
   const onSelectStayRef = useRef(onSelectStay);
   onSelectStayRef.current = onSelectStay;
 
-  const prevNearest10IdsRef = useRef<string>("");
+  const onViewportChangeRef = useRef(onViewportChange);
+  onViewportChangeRef.current = onViewportChange;
+
+  const onCenterChangeRef = useRef(onCenterChange);
+  onCenterChangeRef.current = onCenterChange;
+
+  const onZoomChangeRef = useRef(onZoomChange);
+  onZoomChangeRef.current = onZoomChange;
+
   const staysCacheRef = useRef<Map<string, StayItem>>(new Map());
-  const abortControllerRef = useRef<AbortController | null>(null);
   const hasInitialIdleRef = useRef<boolean>(false);
 
+  const [mapReady, setMapReady] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // 마커 갱신 함수 (백엔드 API에서 화면 중심 기준 최단거리 10개 숙소 조회)
-  const updateMarkers = useCallback(async () => {
+  const reportViewport = useCallback(() => {
+    if (!isVisibleRef.current) return;
     const map = mapInstanceRef.current;
     if (!map || !window.naver?.maps) return;
+    const c = map.getCenter();
+    const z = map.getZoom();
+    if (!c) return;
+    const lat = c.lat();
+    const lng = c.lng();
+    const boundsObj = map.getBounds();
+    const bounds = boundsObj
+      ? {
+          south: Math.min(boundsObj.getSW().lat(), boundsObj.getNE().lat()),
+          north: Math.max(boundsObj.getSW().lat(), boundsObj.getNE().lat()),
+          west: Math.min(boundsObj.getSW().lng(), boundsObj.getNE().lng()),
+          east: Math.max(boundsObj.getSW().lng(), boundsObj.getNE().lng()),
+        }
+      : undefined;
 
-    const center = map.getCenter();
-    const cLat = center.lat();
-    const cLon = center.lng();
+    currentCenterRef.current = { lat, lng };
+    currentZoomRef.current = z;
+    onViewportChangeRef.current?.({ center: { lat, lng }, zoom: z, bounds });
+  }, []);
 
-    abortControllerRef.current?.abort();
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
+  // 제어된 `stays` prop 기반으로 마커 동기화 (지도 이동 시 자동 재조회/초기화 없음)
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    if (!mapReady || !map || !window.naver?.maps) return;
 
-    let nearest10: StayItem[] = [];
-    try {
-      nearest10 = await fetchNearbyStays(cLat, cLon, 10, 5, controller.signal);
-      if (nearest10.length === 0) {
-        nearest10 = MOCK_STAYS;
-      }
-    } catch (err) {
-      if ((err as Error).name === "AbortError") return;
-      // API 미구현/오프라인 시 MVP 목업 숙소 데이터로 폴백
-      nearest10 = MOCK_STAYS;
+    // 기존 인포윈도우 및 마커들 지도에서 제거
+    if (infoWindowRef.current) {
+      infoWindowRef.current.close?.();
     }
-
-    nearest10.forEach((s) => staysCacheRef.current.set(s.id, s));
-
-    // 중복 갱신 방지: ID 및 거리 문자열이 동일하면 상위 렌더링 스킵
-    const idsStr = nearest10.map((s) => `${s.id}:${s.distanceKm ?? ""}`).join(",");
-    if (idsStr !== prevNearest10IdsRef.current) {
-      prevNearest10IdsRef.current = idsStr;
-      onUpdateTop10StaysRef.current?.(nearest10);
-    }
-
-    // 기존 마커들 지도에서 제거
     markersRef.current.forEach((m) => m.setMap(null));
     markersRef.current = [];
+    staysCacheRef.current.clear();
 
-    // 신규 10개 마커 등록
-    nearest10.forEach((stay, index) => {
-      const rank = index + 1; // 1위 ~ 10위
+    const visibleStays = stays.slice(0, 150);
+    visibleStays.forEach((s) => staysCacheRef.current.set(s.id, s));
+
+    visibleStays.forEach((stay, index) => {
+      const rank = index + 1;
+      const isSelected = selectedStayId === stay.id;
+      const bortleGrade = getStayBortleGrade(stay);
+      const bortleMeta = getBortleMeta(bortleGrade, stay.lpValue);
+      const bortleShort = formatBortleShort(stay);
+      const shortTitle = stay.title.length > 9 ? stay.title.slice(0, 9) + "..." : stay.title;
+      const dotBorder = bortleMeta.swatchBorder ? `border: 1px solid ${bortleMeta.swatchBorder};` : "";
+      const borderColor = isSelected ? "#67d7f7" : "#00e5ff";
+      const bgStyle = isSelected ? "rgba(8, 47, 73, 0.98)" : "rgba(15, 23, 42, 0.95)";
 
       // 커스텀 HTML 마커 아이콘 디자인
       const markerHtml = `
@@ -284,12 +321,12 @@ export const NaverMap: React.FC<NaverMapProps> = ({
           display: flex;
           align-items: center;
           gap: 4px;
-          background: rgba(15, 23, 42, 0.95);
+          background: ${bgStyle};
           color: white;
           padding: 4px 8px 4px 4px;
           border-radius: 9999px;
-          border: 1.5px solid #00e5ff;
-          box-shadow: 0 4px 12px rgba(0,0,0,0.5), 0 0 10px rgba(0,229,255,0.4);
+          border: ${isSelected ? "2px" : "1.5px"} solid ${borderColor};
+          box-shadow: 0 4px 12px rgba(0,0,0,0.5), 0 0 10px rgba(0,229,255,${isSelected ? "0.65" : "0.35"});
           cursor: pointer;
           font-family: -apple-system, sans-serif;
           transform: translate(-50%, -100%);
@@ -300,19 +337,21 @@ export const NaverMap: React.FC<NaverMapProps> = ({
             display: flex;
             align-items: center;
             justify-content: center;
-            width: 20px;
+            min-width: 20px;
             height: 20px;
+            padding: 0 4px;
             background: #00e5ff;
             color: #0f172a;
             font-size: 11px;
             font-weight: 800;
-            border-radius: 50%;
+            border-radius: 9999px;
           ">${rank}</span>
           <span style="font-size: 11px; font-weight: 600; color: #f1f5f9; padding-right: 2px;">
-            ${stay.title.length > 9 ? stay.title.slice(0, 9) + "..." : stay.title}
+            ${escapeHtml(shortTitle)}
           </span>
-          <span style="font-size: 9px; color: #00e5ff; font-weight: bold; background: rgba(0,229,255,0.12); padding: 1px 4px; border-radius: 4px;">
-            ${stay.bortleName.split(" ")[0]}
+          <span style="display: inline-flex; align-items: center; gap: 3px; font-size: 9px; color: #00e5ff; font-weight: bold; background: rgba(0,229,255,0.12); padding: 1px 5px; border-radius: 4px;">
+            <span style="width: 6px; height: 6px; border-radius: 9999px; background: ${bortleMeta.swatchHex}; ${dotBorder} display: inline-block;"></span>
+            ${escapeHtml(bortleShort)}
           </span>
         </div>
       `;
@@ -324,18 +363,34 @@ export const NaverMap: React.FC<NaverMapProps> = ({
           content: markerHtml,
           anchor: new window.naver.maps.Point(0, 0),
         },
-        zIndex: 100 - index,
+        zIndex: isSelected ? 300 : Math.max(10, 200 - index),
       });
 
       // 마커 클릭 시 인포윈도우 오픈
       window.naver.maps.Event.addListener(marker, "click", () => {
         onSelectStayRef.current?.(stay);
 
-        const imgTag = stay.firstimage
-          ? `<img src="${stay.firstimage}" style="width: 100%; height: 110px; object-fit: cover; border-radius: 8px 8px 0 0;" alt="${stay.title}" />`
+        const imgUrl = stay.firstImage || stay.firstimage || "";
+        const imgTag = imgUrl
+          ? `<div style="position: relative; width: 100%;">
+              <img src="${escapeHtml(imgUrl)}" referrerpolicy="no-referrer" onerror="this.style.display='none'; if (this.nextElementSibling) this.nextElementSibling.style.display='flex';" style="width: 100%; height: 110px; object-fit: cover; border-radius: 8px 8px 0 0; display: block;" alt="${escapeHtml(stay.title)}" />
+              <div style="display: none; width: 100%; height: 70px; background: #1e293b; align-items: center; justify-content: center; color: #64748b; font-size: 11px;">사진 정보 없음</div>
+            </div>`
           : `<div style="width: 100%; height: 70px; background: #1e293b; display: flex; align-items: center; justify-content: center; color: #64748b; font-size: 11px;">사진 정보 없음</div>`;
 
-        const naverSearchUrl = `https://map.naver.com/p/search/${encodeURIComponent(stay.title)}`;
+        const naverSearchUrl =
+          stay.naverMapUrl && stay.naverMapUrl.startsWith("https://")
+            ? stay.naverMapUrl
+            : `https://map.naver.com/p/search/${encodeURIComponent(stay.title)}`;
+
+        const bortleDesc = formatBortleDescription(stay);
+        const metricBadges: string[] = [];
+        if (stay.skyScore !== null && stay.skyScore !== undefined) {
+          metricBadges.push(`밤하늘 ${Math.round(stay.skyScore)}점`);
+        }
+        if (isValidLpValue(stay.lpValue)) {
+          metricBadges.push(`광공해 ${stay.lpValue}/15`);
+        }
 
         const infoContent = `
           <div style="
@@ -350,21 +405,27 @@ export const NaverMap: React.FC<NaverMapProps> = ({
           ">
             ${imgTag}
             <div style="padding: 12px;">
-              <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px;">
-                <span style="font-size: 10px; color: #00e5ff; font-weight: bold; background: rgba(0,229,255,0.15); padding: 2px 6px; border-radius: 4px;">
-                  ${stay.bortleName}
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 4px;">
+                <span style="display: inline-flex; align-items: center; gap: 4px; font-size: 10px; color: #00e5ff; font-weight: bold; background: rgba(0,229,255,0.15); padding: 2px 6px; border-radius: 4px; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                  <span style="width: 6px; height: 6px; border-radius: 9999px; background: ${bortleMeta.swatchHex}; ${dotBorder} flex-shrink: 0;"></span>
+                  ${escapeHtml(bortleShort)}
                 </span>
-                <span style="font-size: 11px; color: #94a3b8;">중심에서 ${stay.distanceKm}km</span>
+                ${
+                  stay.distanceKm !== undefined
+                    ? `<span style="font-size: 11px; color: #94a3b8; white-space: nowrap;">중심에서 ${stay.distanceKm}km</span>`
+                    : ""
+                }
               </div>
-              <h4 style="font-size: 14px; font-weight: bold; margin: 0 0 4px 0; color: #f8fafc;">${stay.title}</h4>
-              <p style="font-size: 11px; color: #cbd5e1; margin: 0 0 6px 0; line-height: 1.4;">${stay.addr1}</p>
+              <p style="font-size: 10px; color: #94a3b8; margin: 0 0 6px 0; line-height: 1.35;">${escapeHtml(bortleDesc)}${metricBadges.length > 0 ? ` · ${escapeHtml(metricBadges.join(" · "))}` : ""}</p>
+              <h4 style="font-size: 14px; font-weight: bold; margin: 0 0 4px 0; color: #f8fafc;">${escapeHtml(stay.title)}</h4>
+              <p style="font-size: 11px; color: #cbd5e1; margin: 0 0 6px 0; line-height: 1.4;">${escapeHtml(stay.addr1)}</p>
               ${
                 stay.tel
-                  ? `<p style="font-size: 11px; color: #38bdf8; margin: 0 0 10px 0;">📞 <a href="tel:${stay.tel}" style="color: #38bdf8; text-decoration: none;">${stay.tel}</a></p>`
+                  ? `<p style="font-size: 11px; color: #38bdf8; margin: 0 0 10px 0;">📞 <a href="tel:${escapeHtml(stay.tel)}" style="color: #38bdf8; text-decoration: none;">${escapeHtml(stay.tel)}</a></p>`
                   : ""
               }
               <div style="display: flex; gap: 6px;">
-                <a href="${naverSearchUrl}" target="_blank" rel="noreferrer" style="
+                <a href="${escapeHtml(naverSearchUrl)}" target="_blank" rel="noreferrer" style="
                   flex: 1;
                   text-align: center;
                   padding: 6px 0;
@@ -397,28 +458,35 @@ export const NaverMap: React.FC<NaverMapProps> = ({
 
       markersRef.current.push(marker);
     });
-  }, []);
+  }, [stays, mapReady, selectedStayId]);
 
-  // 선택된 숙소로 지도 이동
+  // 숨김(상세/목록 화면)에서 지도로 복귀할 때 이전 위치·줌·레이어 복원
+  const wasVisibleRef = useRef<boolean>(isVisible);
   useEffect(() => {
-    if (!selectedStayId || !mapInstanceRef.current || !window.naver?.maps) return;
-    const stay = staysCacheRef.current.get(selectedStayId);
-    if (stay) {
-      const current = mapInstanceRef.current.getCenter();
-      if (
-        current &&
-        Math.abs(current.lat() - stay.lat) < 1e-6 &&
-        Math.abs(current.lng() - stay.lon) < 1e-6
-      ) {
-        return;
+    const wasVisible = wasVisibleRef.current;
+    wasVisibleRef.current = isVisible;
+    if (!mapReady || !isVisible || wasVisible) return;
+    const map = mapInstanceRef.current;
+    if (!map || !window.naver?.maps) return;
+
+    const savedCenter = { ...currentCenterRef.current };
+    const savedZoom = currentZoomRef.current;
+
+    const rafId = window.requestAnimationFrame(() => {
+      if (!mapInstanceRef.current || !isVisibleRef.current) return;
+      const el = mapElementRef.current;
+      beginMapProgrammaticMove();
+      if (el && el.offsetWidth > 0 && el.offsetHeight > 0) {
+        mapInstanceRef.current.autoResize?.();
       }
-      if (hasInitialIdleRef.current) {
-        beginMapProgrammaticMove();
-      }
-      const targetPos = new window.naver.maps.LatLng(stay.lat, stay.lon);
-      mapInstanceRef.current.panTo(targetPos);
-    }
-  }, [selectedStayId]);
+      const targetPos = new window.naver.maps.LatLng(savedCenter.lat, savedCenter.lng);
+      mapInstanceRef.current.setCenter?.(targetPos);
+      mapInstanceRef.current.setZoom?.(savedZoom);
+      getLayerHub().updateAllViewports();
+    });
+
+    return () => window.cancelAnimationFrame(rafId);
+  }, [isVisible, mapReady, getLayerHub]);
 
   // 서버 최신 구름 타일(/api/assets/satellite/latest) 또는 단일 이미지 동기화
   useEffect(() => {
@@ -455,6 +523,10 @@ export const NaverMap: React.FC<NaverMapProps> = ({
     let cancelled = false;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     let idleListener: any = null;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let centerChangedListener: any = null;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let zoomChangedListener: any = null;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     let resizeListener: any = null;
     let initTimer: number | null = null;
@@ -536,15 +608,32 @@ export const NaverMap: React.FC<NaverMapProps> = ({
         }
 
         mapInstanceRef.current = map;
+        setMapReady(true);
 
         // 독립 분리된 레이어 관리자 허브에 지도 연결 및 초기화
         const hub = getLayerHub();
         hub.setMap(map);
 
-        // 지도 이동 완료(idle) 시 화면 중심 마커 및 모든 오버레이 레이어 뷰포트 갱신, 위치/줌 상태 저장
+        // 드래그/줌 도중 화면을 벗어나더라도 최신 위치·줌을 즉시 보존
+        centerChangedListener = window.naver.maps.Event.addListener(map, "center_changed", () => {
+          if (!isVisibleRef.current) return;
+          const c = map.getCenter();
+          if (c) {
+            currentCenterRef.current = { lat: c.lat(), lng: c.lng() };
+          }
+        });
+        zoomChangedListener = window.naver.maps.Event.addListener(map, "zoom_changed", () => {
+          if (!isVisibleRef.current) return;
+          const z = map.getZoom();
+          if (typeof z === "number" && Number.isFinite(z)) {
+            currentZoomRef.current = z;
+          }
+        });
+
+        // 지도 이동 완료(idle) 시 오버레이 레이어 뷰포트만 갱신하고 숙소 목록은 자동 초기화하지 않음
         hasInitialIdleRef.current = false;
         idleListener = window.naver.maps.Event.addListener(map, "idle", () => {
-          updateMarkers();
+          if (!isVisibleRef.current) return;
           updateViewportAssets();
           getLayerHub().updateAllViewports();
 
@@ -552,29 +641,32 @@ export const NaverMap: React.FC<NaverMapProps> = ({
           const z = map.getZoom();
           const lat = c.lat();
           const lng = c.lng();
-          currentCenterRef.current = { lat, lng };
-          currentZoomRef.current = z;
+          reportViewport();
           if (!hasInitialIdleRef.current) {
             hasInitialIdleRef.current = true;
             setMapInitialSnapshot({ lat, lng, zoom: z });
           } else {
             notifyMapUserIdle({ lat, lng, zoom: z });
           }
-          if (onCenterChange) onCenterChange({ lat, lng });
-          if (onZoomChange) onZoomChange(z);
+          onCenterChangeRef.current?.({ lat, lng });
+          onZoomChangeRef.current?.(z);
         });
 
-        // 창 크기 조절 대응
+        // 창 크기 조절 대응 (숨김 상태에서는 0x0 리사이즈 방지)
         resizeListener = window.naver.maps.Event.addDOMListener(window, "resize", () => {
-          map.autoResize();
+          if (!isVisibleRef.current) return;
+          const el = mapElementRef.current;
+          if (el && el.offsetWidth > 0 && el.offsetHeight > 0) {
+            map.autoResize();
+          }
         });
 
         initTimer = window.setTimeout(() => {
-          if (cancelled || !mapInstanceRef.current) return;
+          if (cancelled || !mapInstanceRef.current || !isVisibleRef.current) return;
           map.autoResize();
-          updateMarkers();
           updateViewportAssets();
           getLayerHub().updateAllViewports();
+          reportViewport();
         }, 150);
 
         setLoading(false);
@@ -588,13 +680,19 @@ export const NaverMap: React.FC<NaverMapProps> = ({
 
     return () => {
       cancelled = true;
+      setMapReady(false);
       if (initTimer !== null) {
         window.clearTimeout(initTimer);
       }
-      abortControllerRef.current?.abort();
       layersAbortRef.current?.abort();
       if (idleListener && window.naver?.maps) {
         window.naver.maps.Event.removeListener(idleListener);
+      }
+      if (centerChangedListener && window.naver?.maps) {
+        window.naver.maps.Event.removeListener(centerChangedListener);
+      }
+      if (zoomChangedListener && window.naver?.maps) {
+        window.naver.maps.Event.removeListener(zoomChangedListener);
       }
       if (resizeListener && window.naver?.maps) {
         window.naver.maps.Event.removeListener(resizeListener);

@@ -10,6 +10,12 @@ export interface PublicAuthor {
   blogs?: PublicAuthorBlog[];
 }
 
+export interface StayReviewSummary {
+  count: number;
+  avgRating: number | null;
+  avgSkyClarity: number | null;
+}
+
 export interface StayItem {
   id: string;
   externalContentId?: string;
@@ -17,7 +23,9 @@ export interface StayItem {
   addr1: string;
   addr2: string;
   tel: string;
-  firstimage: string;
+  firstImage: string;
+  /** @deprecated 레거시 호환용 별칭 (firstImage와 동일 값 유지) */
+  firstimage?: string;
   lat: number;
   lon: number;
   lpValue: number | null;
@@ -26,9 +34,19 @@ export interface StayItem {
   bortleName: string;
   skyScore?: number | null;
   regionTag: string;
-  areacode: string;
-  sigungucode: string;
+  areaCode: string;
+  sigunguCode: string;
+  /** @deprecated 레거시 호환용 별칭 */
+  areacode?: string;
+  /** @deprecated 레거시 호환용 별칭 */
+  sigungucode?: string;
+  naverPlaceId?: string | null;
+  naverMapUrl?: string;
+  naverMapAppUrl?: string;
+  evaluatedAt?: string | null;
+  updatedAt?: string | null;
   distanceKm?: number;
+  reviewSummary?: StayReviewSummary | null;
   reviewCount?: number;
   avgRating?: number | null;
 }

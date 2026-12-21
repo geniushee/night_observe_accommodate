@@ -15,6 +15,13 @@ import {
   fetchStayReviews,
   updateStayReview,
 } from "../../utils/api";
+import {
+  formatBortleShort,
+  formatBortleSubtitle,
+  getBortleMeta,
+  getStayBortleGrade,
+  isValidLpValue,
+} from "../../utils/lightPollution";
 import { Pencil, Star, Trash2 } from "lucide-react";
 
 interface StayDetailPageProps {
@@ -40,7 +47,22 @@ export const StayDetailPage: React.FC<StayDetailPageProps> = ({
   onRequireLogin,
   onBackToMap,
 }) => {
-  const naverSearchUrl = `https://map.naver.com/p/search/${encodeURIComponent(stay.title)}`;
+  const naverSearchUrl =
+    stay.naverMapUrl && stay.naverMapUrl.startsWith("https://map.naver.com/")
+      ? stay.naverMapUrl
+      : `https://map.naver.com/p/search/${encodeURIComponent(stay.title)}`;
+
+  const imageUrl = stay.firstImage || stay.firstimage || "";
+  const [imgError, setImgError] = useState(false);
+
+  useEffect(() => {
+    setImgError(false);
+  }, [stay.id, imageUrl]);
+
+  const bortleGrade = getStayBortleGrade(stay);
+  const bortleMeta = getBortleMeta(bortleGrade, stay.lpValue);
+  const bortleShort = formatBortleShort(stay);
+  const bortleSubtitle = formatBortleSubtitle(stay);
 
   const [stayReviews, setStayReviews] = useState<StayReviewItem[]>([]);
   const [loadingReviews, setLoadingReviews] = useState(false);
@@ -180,10 +202,25 @@ export const StayDetailPage: React.FC<StayDetailPageProps> = ({
               <span className="inline-block px-2.5 py-1 rounded-md bg-[#16273d] text-[#7be2fb] text-[11px] font-semibold border border-[#67d7f7]/25">
                 부지 내 관측 위치 미확인
               </span>
-              {stay.bortle !== null && stay.bortle !== undefined && (
-                <span className="inline-block px-2.5 py-1 rounded-md bg-[#142033] text-slate-200 text-[11px] font-medium border border-white/10">
-                  Bortle {stay.bortle}
+              {bortleGrade !== null ? (
+                <span
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold border ${bortleMeta.badgeClass}`}
+                >
+                  <span
+                    className="w-2.5 h-2.5 rounded-full shrink-0"
+                    style={{
+                      backgroundColor: bortleMeta.swatchHex,
+                      border: bortleMeta.swatchBorder
+                        ? `1px solid ${bortleMeta.swatchBorder}`
+                        : undefined,
+                    }}
+                  />
+                  {bortleShort}
                   {stay.lpEvalYear ? ` (${stay.lpEvalYear})` : ""}
+                </span>
+              ) : (
+                <span className="inline-block px-2.5 py-1 rounded-md bg-[#142033] text-slate-400 text-[11px] font-medium border border-white/10">
+                  광공해 등급 미확인
                 </span>
               )}
               {stay.skyScore !== null && stay.skyScore !== undefined && (
@@ -191,8 +228,18 @@ export const StayDetailPage: React.FC<StayDetailPageProps> = ({
                   밤하늘 점수 {Math.round(stay.skyScore)} / 100
                 </span>
               )}
+              {isValidLpValue(stay.lpValue) && (
+                <span className="inline-block px-2.5 py-1 rounded-md bg-[#142033] text-slate-300 text-[11px] font-medium border border-white/10">
+                  광공해 지수 {stay.lpValue} / 15
+                </span>
+              )}
             </div>
-            <p className="text-xs md:text-sm text-slate-300 mt-3 leading-relaxed">
+            {bortleSubtitle && (
+              <p className="text-xs text-slate-200 mt-2.5 font-medium">
+                광공해 등급 안내: {bortleSubtitle}
+              </p>
+            )}
+            <p className="text-xs md:text-sm text-slate-300 mt-2 leading-relaxed">
               현장 조명과 야간 이용 조건을 확인한 뒤 방문하세요.
             </p>
           </section>
@@ -398,10 +445,12 @@ export const StayDetailPage: React.FC<StayDetailPageProps> = ({
         </div>
 
         <aside className="p-4 rounded-2xl bg-[#0f1826] border border-white/[0.08] space-y-3 md:sticky md:top-20">
-          {stay.firstimage ? (
+          {imageUrl && !imgError ? (
             <img
-              src={stay.firstimage}
+              src={imageUrl}
               alt={stay.title}
+              referrerPolicy="no-referrer"
+              onError={() => setImgError(true)}
               className="w-full h-52 rounded-xl object-cover border border-white/10"
             />
           ) : (
