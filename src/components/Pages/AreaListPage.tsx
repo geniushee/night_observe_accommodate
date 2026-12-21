@@ -6,6 +6,12 @@ import {
   type ObservationItem,
 } from "../../types/mvp";
 import { fetchStaysList, formatUtcToKst } from "../../utils/api";
+import {
+  formatBortleShort,
+  getBortleMeta,
+  getStayBortleGrade,
+  isValidLpValue,
+} from "../../utils/lightPollution";
 import { ChevronRight, ExternalLink, Search } from "lucide-react";
 
 interface AreaListPageProps {
@@ -31,6 +37,16 @@ export const AreaListPage: React.FC<AreaListPageProps> = ({
   const [maxBortle, setMaxBortle] = useState<number | undefined>(undefined);
   const [searchedStays, setSearchedStays] = useState<StayItem[] | null>(null);
   const [isSearching, setIsSearching] = useState(false);
+  const [failedImageIds, setFailedImageIds] = useState<Set<string>>(() => new Set());
+
+  const markImageFailed = (stayId: string) => {
+    setFailedImageIds((prev) => {
+      if (prev.has(stayId)) return prev;
+      const next = new Set(prev);
+      next.add(stayId);
+      return next;
+    });
+  };
 
   useEffect(() => {
     const trimmed = query.trim();
@@ -52,20 +68,7 @@ export const AreaListPage: React.FC<AreaListPageProps> = ({
         controller.signal
       )
         .then((res) => {
-          if (res.items.length > 0) {
-            setSearchedStays(res.items);
-          } else {
-            const localFiltered = stays.filter((s) => {
-              const matchText =
-                !trimmed ||
-                s.title.toLowerCase().includes(trimmed.toLowerCase()) ||
-                (s.addr1 || "").toLowerCase().includes(trimmed.toLowerCase());
-              const matchBortle =
-                maxBortle === undefined || (s.bortle !== null && s.bortle <= maxBortle);
-              return matchText && matchBortle;
-            });
-            setSearchedStays(localFiltered);
-          }
+          setSearchedStays(res.items);
         })
         .catch((err) => {
           if ((err as Error).name === "AbortError") return;
@@ -141,8 +144,8 @@ export const AreaListPage: React.FC<AreaListPageProps> = ({
               </p>
             </div>
 
-            <div className="flex items-center gap-2">
-              <div className="relative flex-1 sm:w-52">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative flex-1 min-w-[160px] sm:w-52">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
@@ -152,17 +155,22 @@ export const AreaListPage: React.FC<AreaListPageProps> = ({
                   className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-[#0f1826] text-xs text-white placeholder:text-slate-500 border border-white/10 focus:outline-none focus:border-[#62d9f7]"
                 />
               </div>
-              <button
-                type="button"
-                onClick={() => setMaxBortle((prev) => (prev === 3 ? undefined : 3))}
-                className={`px-2.5 py-1.5 rounded-xl text-[11px] font-semibold border transition cursor-pointer shrink-0 ${
-                  maxBortle === 3
-                    ? "bg-[#162b42] text-[#7be2fb] border-[#67d7f7]/40"
-                    : "bg-[#0f1826] text-slate-400 border-white/10 hover:text-slate-200"
-                }`}
-              >
-                Bortle ≤ 3
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {[3, 4, 5].map((level) => (
+                  <button
+                    key={level}
+                    type="button"
+                    onClick={() => setMaxBortle((prev) => (prev === level ? undefined : level))}
+                    className={`px-2.5 py-1.5 rounded-xl text-[11px] font-semibold border transition cursor-pointer shrink-0 ${
+                      maxBortle === level
+                        ? "bg-[#162b42] text-[#7be2fb] border-[#67d7f7]/40"
+                        : "bg-[#0f1826] text-slate-400 border-white/10 hover:text-slate-200"
+                    }`}
+                  >
+                    Bortle ≤ {level}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 
@@ -176,16 +184,41 @@ export const AreaListPage: React.FC<AreaListPageProps> = ({
             </div>
           ) : (
             <div className="space-y-3">
-              {displayedStays.map((stay, idx) => (
-                <div
-                  key={stay.id}
-                  onClick={() => onSelectStay(stay)}
-                  className="p-4 rounded-2xl bg-[#0f1826] hover:bg-[#132033] border border-white/[0.08] hover:border-[#62d9f7]/35 transition cursor-pointer"
-                >
-                  <div className="flex items-start gap-3">
-                    <span className="text-xs font-bold text-[#67d7f7] font-mono pt-0.5">
-                      {String(idx + 1).padStart(2, "0")}
-                    </span>
+              {displayedStays.map((stay, idx) => {
+                const imgUrl = stay.firstImage || stay.firstimage || "";
+                const showImg = Boolean(imgUrl) && !failedImageIds.has(stay.id);
+                const bortleGrade = getStayBortleGrade(stay);
+                const bortleMeta = getBortleMeta(bortleGrade, stay.lpValue);
+                const bortleShort = formatBortleShort(stay);
+
+                return (
+                  <div
+                    key={stay.id}
+                    onClick={() => onSelectStay(stay)}
+                    className="p-3.5 md:p-4 rounded-2xl bg-[#0f1826] hover:bg-[#132033] border border-white/[0.08] hover:border-[#62d9f7]/35 transition cursor-pointer flex items-center gap-3.5"
+                  >
+                    {showImg ? (
+                      <div className="relative w-20 h-16 md:w-24 md:h-20 shrink-0">
+                        <img
+                          src={imgUrl}
+                          alt={stay.title}
+                          loading="lazy"
+                          referrerPolicy="no-referrer"
+                          onError={() => markImageFailed(stay.id)}
+                          className="w-full h-full rounded-xl object-cover border border-white/10"
+                        />
+                        <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-black/75 text-[10px] font-bold text-[#67d7f7] font-mono">
+                          {String(idx + 1).padStart(2, "0")}
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="relative w-20 h-16 md:w-24 md:h-20 rounded-xl bg-[#0b1320] border border-white/10 shrink-0 flex items-center justify-center text-[11px] text-slate-500">
+                        <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-[#142033] text-[10px] font-bold text-[#67d7f7] font-mono">
+                          {String(idx + 1).padStart(2, "0")}
+                        </span>
+                        사진 없음
+                      </div>
+                    )}
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center justify-between gap-2">
                         <h3 className="text-sm md:text-[15px] font-bold text-white truncate">
@@ -197,18 +230,36 @@ export const AreaListPage: React.FC<AreaListPageProps> = ({
                           </span>
                         )}
                       </div>
-                      <p className="text-xs text-slate-400 mt-1">
-                        {stay.regionTag || "강원"}
-                        {stay.distanceKm !== undefined ? ` · 지도 중심 ${stay.distanceKm} km` : ""}
-                        {stay.bortle ? ` · Bortle ${stay.bortle}` : ""}
-                      </p>
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <span
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border font-semibold ${bortleMeta.badgeClass}`}
+                        >
+                          <span
+                            className="w-2 h-2 rounded-full shrink-0"
+                            style={{
+                              backgroundColor: bortleMeta.swatchHex,
+                              border: bortleMeta.swatchBorder
+                                ? `1px solid ${bortleMeta.swatchBorder}`
+                                : undefined,
+                            }}
+                          />
+                          {bortleShort}
+                        </span>
+                        {isValidLpValue(stay.lpValue) && (
+                          <span className="text-slate-400">광공해 {stay.lpValue}/15</span>
+                        )}
+                        <span className="text-slate-400 truncate">
+                          · {stay.regionTag || "기타 지역"}
+                          {stay.distanceKm !== undefined ? ` · 지도 중심 ${stay.distanceKm} km` : ""}
+                        </span>
+                      </div>
                       <span className="inline-flex items-center gap-0.5 text-xs font-medium text-[#67d7f7] mt-2">
                         숙소 상세 <ChevronRight className="w-3.5 h-3.5" />
                       </span>
                     </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>

@@ -1,5 +1,10 @@
 import React, { useState } from "react";
 import type { StayItem } from "../../types/stay";
+import {
+  formatBortleShort,
+  getBortleMeta,
+  getStayBortleGrade,
+} from "../../utils/lightPollution";
 import { Sparkles, ChevronUp, ChevronDown, Navigation, Phone, ExternalLink } from "lucide-react";
 
 interface NearbyStaysDrawerProps {
@@ -14,8 +19,18 @@ export const NearbyStaysDrawer: React.FC<NearbyStaysDrawerProps> = ({
   onSelectStay,
 }) => {
   const [isExpanded, setIsExpanded] = useState(true);
+  const [failedImageIds, setFailedImageIds] = useState<Set<string>>(() => new Set());
 
   if (!stays || stays.length === 0) return null;
+
+  const markImageFailed = (stayId: string) => {
+    setFailedImageIds((prev) => {
+      if (prev.has(stayId)) return prev;
+      const next = new Set(prev);
+      next.add(stayId);
+      return next;
+    });
+  };
 
   return (
     <div className="absolute bottom-6 right-6 left-6 md:left-auto md:w-[480px] z-30 transition-all duration-300">
@@ -48,7 +63,15 @@ export const NearbyStaysDrawer: React.FC<NearbyStaysDrawerProps> = ({
           <div className="p-3 overflow-x-auto flex gap-3 scrollbar-thin scrollbar-thumb-slate-700">
             {stays.map((stay, idx) => {
               const isSelected = selectedStayId === stay.id;
-              const naverSearchUrl = `https://map.naver.com/p/search/${encodeURIComponent(stay.title)}`;
+              const naverSearchUrl =
+                stay.naverMapUrl && stay.naverMapUrl.startsWith("https://")
+                  ? stay.naverMapUrl
+                  : `https://map.naver.com/p/search/${encodeURIComponent(stay.title)}`;
+              const imgUrl = stay.firstImage || stay.firstimage || "";
+              const showImg = Boolean(imgUrl) && !failedImageIds.has(stay.id);
+              const bortleGrade = getStayBortleGrade(stay);
+              const bortleMeta = getBortleMeta(bortleGrade, stay.lpValue);
+              const bortleShort = formatBortleShort(stay);
 
               return (
                 <div
@@ -62,10 +85,13 @@ export const NearbyStaysDrawer: React.FC<NearbyStaysDrawerProps> = ({
                 >
                   {/* 상단 썸네일 */}
                   <div className="relative h-28 w-full bg-slate-900 overflow-hidden">
-                    {stay.firstimage ? (
+                    {showImg ? (
                       <img
-                        src={stay.firstimage}
+                        src={imgUrl}
                         alt={stay.title}
+                        loading="lazy"
+                        referrerPolicy="no-referrer"
+                        onError={() => markImageFailed(stay.id)}
                         className="w-full h-full object-cover transition transform hover:scale-105"
                       />
                     ) : (
@@ -76,8 +102,17 @@ export const NearbyStaysDrawer: React.FC<NearbyStaysDrawerProps> = ({
                     <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded-full bg-slate-950/80 text-cyan-400 font-extrabold text-[11px] border border-cyan-400/40">
                       #{idx + 1}
                     </span>
-                    <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded bg-black/70 text-[10px] text-gray-200">
-                      {stay.bortleName.split(" ")[0]}
+                    <span className="absolute top-2 right-2 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-black/75 text-[10px] font-semibold text-gray-100 border border-white/15">
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{
+                          backgroundColor: bortleMeta.swatchHex,
+                          border: bortleMeta.swatchBorder
+                            ? `1px solid ${bortleMeta.swatchBorder}`
+                            : undefined,
+                        }}
+                      />
+                      {bortleShort}
                     </span>
                   </div>
 

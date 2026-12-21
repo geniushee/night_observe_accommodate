@@ -1,7 +1,12 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import type { StayItem } from "../../types/stay";
 import type { AreaTab, ObservationItem } from "../../types/mvp";
 import { formatUtcToKst } from "../../utils/api";
+import {
+  formatBortleShort,
+  getBortleMeta,
+  getStayBortleGrade,
+} from "../../utils/lightPollution";
 
 interface AreaExplorePanelProps {
   stays: StayItem[];
@@ -23,6 +28,16 @@ export const AreaExplorePanel: React.FC<AreaExplorePanelProps> = ({
 
   const firstStay = stays[0];
   const firstObs = observations[0];
+  const firstStayImgUrl = firstStay ? firstStay.firstImage || firstStay.firstimage || "" : "";
+  const [stayImgError, setStayImgError] = useState(false);
+
+  useEffect(() => {
+    setStayImgError(false);
+  }, [firstStay?.id, firstStayImgUrl]);
+
+  const firstStayBortleGrade = firstStay ? getStayBortleGrade(firstStay) : null;
+  const firstStayBortleMeta = getBortleMeta(firstStayBortleGrade, firstStay?.lpValue);
+  const firstStayBortleShort = firstStay ? formatBortleShort(firstStay) : "";
 
   const handleSelectTab = (tab: AreaTab) => {
     setActiveTab(tab);
@@ -74,13 +89,53 @@ export const AreaExplorePanel: React.FC<AreaExplorePanelProps> = ({
               <>
                 <div
                   onClick={() => onOpenStayDetail(firstStay)}
-                  className="p-3 rounded-xl bg-[#142033] border border-white/[0.07] hover:border-[#67d7f7]/40 transition cursor-pointer"
+                  className="p-3 rounded-xl bg-[#142033] border border-white/[0.07] hover:border-[#67d7f7]/40 transition cursor-pointer space-y-2"
                 >
-                  <p className="text-[13px] font-semibold text-white">{firstStay.title}</p>
-                  <p className="text-[11px] text-slate-400 mt-1">
-                    {firstStay.regionTag} · 지도 중심 {firstStay.distanceKm ?? 11.4} km
-                  </p>
-                  <p className="text-[11px] text-[#67d7f7] mt-1">숙소 상세 보기</p>
+                  {firstStayImgUrl && !stayImgError && (
+                    <div className="relative h-24 w-full overflow-hidden rounded-lg bg-[#0b1320]">
+                      <img
+                        src={firstStayImgUrl}
+                        alt={firstStay.title}
+                        loading="lazy"
+                        referrerPolicy="no-referrer"
+                        onError={() => setStayImgError(true)}
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                  )}
+                  <div>
+                    <p className="text-[13px] font-semibold text-white line-clamp-1">
+                      {firstStay.title}
+                    </p>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px]">
+                      <span
+                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border font-semibold ${firstStayBortleMeta.badgeClass}`}
+                      >
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{
+                            backgroundColor: firstStayBortleMeta.swatchHex,
+                            border: firstStayBortleMeta.swatchBorder
+                              ? `1px solid ${firstStayBortleMeta.swatchBorder}`
+                              : undefined,
+                          }}
+                        />
+                        {firstStayBortleShort}
+                      </span>
+                      {firstStay.skyScore !== null && firstStay.skyScore !== undefined && (
+                        <span className="px-1.5 py-0.5 rounded bg-[#16273d] text-[#7be2fb] font-semibold">
+                          밤하늘 {Math.round(firstStay.skyScore)}점
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-slate-400 mt-1">
+                      {firstStay.regionTag || "기타 지역"}
+                      {firstStay.distanceKm !== undefined
+                        ? ` · 지도 중심 ${firstStay.distanceKm} km`
+                        : ""}
+                    </p>
+                    <p className="text-[11px] text-[#67d7f7] mt-1">숙소 상세 보기</p>
+                  </div>
                 </div>
                 <button
                   onClick={() => onOpenAreaList("stays")}

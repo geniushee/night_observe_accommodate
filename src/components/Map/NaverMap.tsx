@@ -23,7 +23,23 @@ import {
   setMapInitialSnapshot,
 } from "../../sdk/noa";
 import { MockMapCanvas } from "./MockMapCanvas";
+import {
+  formatBortleDescription,
+  formatBortleShort,
+  getBortleMeta,
+  getStayBortleGrade,
+  isValidLpValue,
+} from "../../utils/lightPollution";
 import { Sparkles } from "lucide-react";
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
 
 interface NaverMapProps {
   clientId: string;
@@ -277,6 +293,11 @@ export const NaverMap: React.FC<NaverMapProps> = ({
     // 신규 10개 마커 등록
     nearest10.forEach((stay, index) => {
       const rank = index + 1; // 1위 ~ 10위
+      const bortleGrade = getStayBortleGrade(stay);
+      const bortleMeta = getBortleMeta(bortleGrade, stay.lpValue);
+      const bortleShort = formatBortleShort(stay);
+      const shortTitle = stay.title.length > 9 ? stay.title.slice(0, 9) + "..." : stay.title;
+      const dotBorder = bortleMeta.swatchBorder ? `border: 1px solid ${bortleMeta.swatchBorder};` : "";
 
       // 커스텀 HTML 마커 아이콘 디자인
       const markerHtml = `
@@ -309,10 +330,11 @@ export const NaverMap: React.FC<NaverMapProps> = ({
             border-radius: 50%;
           ">${rank}</span>
           <span style="font-size: 11px; font-weight: 600; color: #f1f5f9; padding-right: 2px;">
-            ${stay.title.length > 9 ? stay.title.slice(0, 9) + "..." : stay.title}
+            ${escapeHtml(shortTitle)}
           </span>
-          <span style="font-size: 9px; color: #00e5ff; font-weight: bold; background: rgba(0,229,255,0.12); padding: 1px 4px; border-radius: 4px;">
-            ${stay.bortleName.split(" ")[0]}
+          <span style="display: inline-flex; align-items: center; gap: 3px; font-size: 9px; color: #00e5ff; font-weight: bold; background: rgba(0,229,255,0.12); padding: 1px 5px; border-radius: 4px;">
+            <span style="width: 6px; height: 6px; border-radius: 9999px; background: ${bortleMeta.swatchHex}; ${dotBorder} display: inline-block;"></span>
+            ${escapeHtml(bortleShort)}
           </span>
         </div>
       `;
@@ -331,11 +353,27 @@ export const NaverMap: React.FC<NaverMapProps> = ({
       window.naver.maps.Event.addListener(marker, "click", () => {
         onSelectStayRef.current?.(stay);
 
-        const imgTag = stay.firstimage
-          ? `<img src="${stay.firstimage}" style="width: 100%; height: 110px; object-fit: cover; border-radius: 8px 8px 0 0;" alt="${stay.title}" />`
+        const imgUrl = stay.firstImage || stay.firstimage || "";
+        const imgTag = imgUrl
+          ? `<div style="position: relative; width: 100%;">
+              <img src="${escapeHtml(imgUrl)}" referrerpolicy="no-referrer" onerror="this.style.display='none'; if (this.nextElementSibling) this.nextElementSibling.style.display='flex';" style="width: 100%; height: 110px; object-fit: cover; border-radius: 8px 8px 0 0; display: block;" alt="${escapeHtml(stay.title)}" />
+              <div style="display: none; width: 100%; height: 70px; background: #1e293b; align-items: center; justify-content: center; color: #64748b; font-size: 11px;">사진 정보 없음</div>
+            </div>`
           : `<div style="width: 100%; height: 70px; background: #1e293b; display: flex; align-items: center; justify-content: center; color: #64748b; font-size: 11px;">사진 정보 없음</div>`;
 
-        const naverSearchUrl = `https://map.naver.com/p/search/${encodeURIComponent(stay.title)}`;
+        const naverSearchUrl =
+          stay.naverMapUrl && stay.naverMapUrl.startsWith("https://")
+            ? stay.naverMapUrl
+            : `https://map.naver.com/p/search/${encodeURIComponent(stay.title)}`;
+
+        const bortleDesc = formatBortleDescription(stay);
+        const metricBadges: string[] = [];
+        if (stay.skyScore !== null && stay.skyScore !== undefined) {
+          metricBadges.push(`밤하늘 ${Math.round(stay.skyScore)}점`);
+        }
+        if (isValidLpValue(stay.lpValue)) {
+          metricBadges.push(`광공해 ${stay.lpValue}/15`);
+        }
 
         const infoContent = `
           <div style="
@@ -350,21 +388,27 @@ export const NaverMap: React.FC<NaverMapProps> = ({
           ">
             ${imgTag}
             <div style="padding: 12px;">
-              <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px;">
-                <span style="font-size: 10px; color: #00e5ff; font-weight: bold; background: rgba(0,229,255,0.15); padding: 2px 6px; border-radius: 4px;">
-                  ${stay.bortleName}
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 4px;">
+                <span style="display: inline-flex; align-items: center; gap: 4px; font-size: 10px; color: #00e5ff; font-weight: bold; background: rgba(0,229,255,0.15); padding: 2px 6px; border-radius: 4px; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                  <span style="width: 6px; height: 6px; border-radius: 9999px; background: ${bortleMeta.swatchHex}; ${dotBorder} flex-shrink: 0;"></span>
+                  ${escapeHtml(bortleShort)}
                 </span>
-                <span style="font-size: 11px; color: #94a3b8;">중심에서 ${stay.distanceKm}km</span>
+                ${
+                  stay.distanceKm !== undefined
+                    ? `<span style="font-size: 11px; color: #94a3b8; white-space: nowrap;">중심에서 ${stay.distanceKm}km</span>`
+                    : ""
+                }
               </div>
-              <h4 style="font-size: 14px; font-weight: bold; margin: 0 0 4px 0; color: #f8fafc;">${stay.title}</h4>
-              <p style="font-size: 11px; color: #cbd5e1; margin: 0 0 6px 0; line-height: 1.4;">${stay.addr1}</p>
+              <p style="font-size: 10px; color: #94a3b8; margin: 0 0 6px 0; line-height: 1.35;">${escapeHtml(bortleDesc)}${metricBadges.length > 0 ? ` · ${escapeHtml(metricBadges.join(" · "))}` : ""}</p>
+              <h4 style="font-size: 14px; font-weight: bold; margin: 0 0 4px 0; color: #f8fafc;">${escapeHtml(stay.title)}</h4>
+              <p style="font-size: 11px; color: #cbd5e1; margin: 0 0 6px 0; line-height: 1.4;">${escapeHtml(stay.addr1)}</p>
               ${
                 stay.tel
-                  ? `<p style="font-size: 11px; color: #38bdf8; margin: 0 0 10px 0;">📞 <a href="tel:${stay.tel}" style="color: #38bdf8; text-decoration: none;">${stay.tel}</a></p>`
+                  ? `<p style="font-size: 11px; color: #38bdf8; margin: 0 0 10px 0;">📞 <a href="tel:${escapeHtml(stay.tel)}" style="color: #38bdf8; text-decoration: none;">${escapeHtml(stay.tel)}</a></p>`
                   : ""
               }
               <div style="display: flex; gap: 6px;">
-                <a href="${naverSearchUrl}" target="_blank" rel="noreferrer" style="
+                <a href="${escapeHtml(naverSearchUrl)}" target="_blank" rel="noreferrer" style="
                   flex: 1;
                   text-align: center;
                   padding: 6px 0;

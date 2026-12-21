@@ -614,7 +614,11 @@ export function App() {
       handleNavigate("stay-detail");
       fetchStayDetail(stay.id)
         .then((detail) => {
-          setSelectedStay((prev) => (prev.id === detail.id ? { ...prev, ...detail } : prev));
+          setSelectedStay((prev) =>
+            prev.id === detail.id
+              ? { ...prev, ...detail, distanceKm: detail.distanceKm ?? prev.distanceKm }
+              : prev
+          );
         })
         .catch(() => {});
     },
