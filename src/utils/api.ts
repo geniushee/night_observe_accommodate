@@ -1154,7 +1154,7 @@ export function normalizeObservationItem(raw: ObservationItem): ObservationItem 
 
 /** GET /api/observations */
 export async function fetchObservations(
-  options: {
+  options: BboxQuery & {
     status?: "DRAFT" | "PUBLISHED" | "ALL";
     mine?: boolean;
     category?: ObservationCategory;
@@ -1167,6 +1167,7 @@ export async function fetchObservations(
   signal?: AbortSignal
 ): Promise<ObservationListResponse> {
   const params = new URLSearchParams();
+  appendBboxParams(params, options);
   if (options.status) params.set("status", options.status);
   if (options.mine !== undefined) params.set("mine", String(options.mine));
   if (options.category) params.set("category", options.category);

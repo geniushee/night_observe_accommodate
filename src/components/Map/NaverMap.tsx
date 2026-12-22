@@ -15,7 +15,12 @@ import {
   type LayerBounds,
 } from "../../utils/mapLayerManager";
 import type { StayItem } from "../../types/stay";
-import type { ObservationSpot } from "../../types/mvp";
+import {
+  OBSERVATION_CATEGORY_LABELS,
+  type AreaTab,
+  type ObservationItem,
+  type ObservationSpot,
+} from "../../types/mvp";
 import { MOCK_SPOTS, MOCK_STAYS } from "../../data/mockData";
 import {
   beginMapProgrammaticMove,
@@ -30,7 +35,21 @@ import {
   getStayBortleGrade,
   isValidLpValue,
 } from "../../utils/lightPollution";
+import {
+  clusterPoints,
+  DEFAULT_CLUSTER_GRID_PX,
+  DEFAULT_MAX_CLUSTER_ZOOM,
+  type ClusterMarkerNode,
+  type ClusterTier,
+} from "../../utils/markerCluster";
+import { isMappableObservation } from "../../utils/observationSearch";
 import { Sparkles } from "lucide-react";
+
+const CLUSTER_SIZE_PX: Record<ClusterTier, number> = {
+  sm: 40,
+  md: 48,
+  lg: 56,
+};
 
 function escapeHtml(raw: string): string {
   return raw
@@ -56,12 +75,15 @@ interface NaverMapProps {
   initialCenter?: { lat: number; lng: number };
   initialZoom?: number;
   stays?: StayItem[];
+  observations?: ObservationItem[];
+  markerMode?: AreaTab;
   onCenterChange?: (center: { lat: number; lng: number }) => void;
   onZoomChange?: (zoom: number) => void;
   onViewportChange?: (viewport: MapViewport) => void;
   onUpdateTop10Stays?: (stays: StayItem[]) => void;
   selectedStayId?: string | null;
   onSelectStay?: (stay: StayItem) => void;
+  onSelectObservation?: (obs: ObservationItem) => void;
   onSelectSpot?: (spot: ObservationSpot) => void;
   onLightPollutionStatusChange?: (available: boolean) => void;
 }
@@ -81,11 +103,14 @@ export const NaverMap: React.FC<NaverMapProps> = ({
   initialCenter = { lat: 37.75, lng: 128.35 },
   initialZoom = 7,
   stays = [],
+  observations = [],
+  markerMode = "stays",
   onCenterChange,
   onZoomChange,
   onViewportChange,
   selectedStayId,
   onSelectStay,
+  onSelectObservation,
   onSelectSpot,
   onLightPollutionStatusChange,
 }) => {
@@ -95,6 +120,8 @@ export const NaverMap: React.FC<NaverMapProps> = ({
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const markersRef = useRef<any[]>([]);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const observationMarkersRef = useRef<any[]>([]);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const infoWindowRef = useRef<any>(null);
 
   // 지도 현재 위치 및 줌 배율 추적 (레이어 전환 등 상태 변경 시 위치 리셋 방지)
@@ -102,6 +129,8 @@ export const NaverMap: React.FC<NaverMapProps> = ({
   const currentZoomRef = useRef<number>(initialZoom);
   const isVisibleRef = useRef<boolean>(isVisible);
   isVisibleRef.current = isVisible;
+  const markerModeRef = useRef<AreaTab>(markerMode);
+  markerModeRef.current = markerMode;
 
   // 독립된 레이어 관리자 허브 (타일셋, NASA Black Marble 등 모든 오버레이 레이어 총괄)
   const layerHubRef = useRef<MapLayerHub | null>(null);
@@ -248,6 +277,9 @@ export const NaverMap: React.FC<NaverMapProps> = ({
   const onSelectStayRef = useRef(onSelectStay);
   onSelectStayRef.current = onSelectStay;
 
+  const onSelectObservationRef = useRef(onSelectObservation);
+  onSelectObservationRef.current = onSelectObservation;
+
   const onViewportChangeRef = useRef(onViewportChange);
   onViewportChangeRef.current = onViewportChange;
 
@@ -261,8 +293,149 @@ export const NaverMap: React.FC<NaverMapProps> = ({
   const hasInitialIdleRef = useRef<boolean>(false);
 
   const [mapReady, setMapReady] = useState(false);
+  const [clusterZoom, setClusterZoom] = useState<number>(() => Math.round(initialZoom));
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  const openInfoWindow = useCallback(
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (map: any, marker: any, content: string | HTMLElement) => {
+      if (!window.naver?.maps) return;
+      if (!infoWindowRef.current) {
+        infoWindowRef.current = new window.naver.maps.InfoWindow({
+          content,
+          backgroundColor: "transparent",
+          borderColor: "transparent",
+          borderWidth: 0,
+          anchorSize: new window.naver.maps.Size(0, 0),
+        });
+      } else {
+        infoWindowRef.current.setContent(content);
+      }
+      infoWindowRef.current.open(map, marker);
+    },
+    []
+  );
+
+  const openClusterListInfoWindow = useCallback(
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (map: any, marker: any, kind: "stays" | "reviews", items: Array<StayItem | ObservationItem>) => {
+      const rootEl = document.createElement("div");
+      rootEl.style.cssText =
+        "width: 268px; background: #0f172a; color: #f8fafc; border-radius: 12px; overflow: hidden; box-shadow: 0 10px 25px rgba(0,0,0,0.65); border: 1px solid rgba(255,255,255,0.16); font-family: -apple-system, sans-serif;";
+
+      const header = document.createElement("div");
+      header.style.cssText =
+        "padding: 10px 12px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid rgba(255,255,255,0.1); background: rgba(15,23,42,0.98);";
+      const titleEl = document.createElement("span");
+      titleEl.style.cssText =
+        kind === "stays"
+          ? "font-size: 12px; font-weight: 700; color: #7be2fb;"
+          : "font-size: 12px; font-weight: 700; color: #fcd34d;";
+      titleEl.textContent =
+        kind === "stays"
+          ? `이 위치의 숙소 ${items.length}곳`
+          : `이 위치의 관측 후기 ${items.length}건`;
+      header.appendChild(titleEl);
+
+      const closeBtn = document.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.textContent = "✕";
+      closeBtn.setAttribute("aria-label", "닫기");
+      closeBtn.style.cssText =
+        "background: transparent; border: none; color: #94a3b8; cursor: pointer; font-size: 12px; padding: 2px 4px;";
+      closeBtn.addEventListener("click", () => {
+        infoWindowRef.current?.close?.();
+      });
+      header.appendChild(closeBtn);
+      rootEl.appendChild(header);
+
+      const listEl = document.createElement("div");
+      listEl.style.cssText = "max-height: 210px; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 4px;";
+
+      items.forEach((rawItem) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.style.cssText =
+          "width: 100%; text-align: left; padding: 7px 9px; border-radius: 8px; background: rgba(30,41,59,0.85); border: 1px solid rgba(255,255,255,0.08); color: #f1f5f9; cursor: pointer; display: flex; flex-direction: column; gap: 2px;";
+
+        const nameEl = document.createElement("span");
+        nameEl.style.cssText =
+          "font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;";
+        const metaEl = document.createElement("span");
+        metaEl.style.cssText = "font-size: 10px; color: #94a3b8;";
+
+        if (kind === "stays") {
+          const stay = rawItem as StayItem;
+          nameEl.textContent = stay.title;
+          const bShort = formatBortleShort(stay);
+          const scoreTxt =
+            stay.skyScore !== null && stay.skyScore !== undefined
+              ? ` · 밤하늘 ${Math.round(stay.skyScore)}점`
+              : "";
+          metaEl.textContent = `${bShort}${scoreTxt}${stay.regionTag ? ` · ${stay.regionTag}` : ""}`;
+          btn.addEventListener("click", () => {
+            infoWindowRef.current?.close?.();
+            onSelectStayRef.current?.(stay);
+          });
+        } else {
+          const obs = rawItem as ObservationItem;
+          nameEl.textContent = obs.title;
+          const catTxt = obs.category ? OBSERVATION_CATEGORY_LABELS[obs.category] : "후기";
+          const bortleTxt = obs.bortleSnapshot ? ` · Bortle ${obs.bortleSnapshot}` : "";
+          metaEl.textContent = `${catTxt}${bortleTxt}${obs.locationName ? ` · ${obs.locationName}` : ""}`;
+          btn.addEventListener("click", () => {
+            infoWindowRef.current?.close?.();
+            onSelectObservationRef.current?.(obs);
+          });
+        }
+
+        btn.appendChild(nameEl);
+        btn.appendChild(metaEl);
+        listEl.appendChild(btn);
+      });
+
+      rootEl.appendChild(listEl);
+      openInfoWindow(map, marker, rootEl);
+    },
+    [openInfoWindow]
+  );
+
+  const handleClusterClick = useCallback(
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    <T extends StayItem | ObservationItem>(
+      map: any,
+      marker: any,
+      cluster: ClusterMarkerNode<T>,
+      kind: "stays" | "reviews"
+    ) => {
+      if (!window.naver?.maps) return;
+      const curZoom = Math.round(currentZoomRef.current);
+
+      if (!cluster.isCoLocated && curZoom <= DEFAULT_MAX_CLUSTER_ZOOM) {
+        beginMapProgrammaticMove();
+        const spanLat = cluster.bounds.north - cluster.bounds.south;
+        const spanLon = cluster.bounds.east - cluster.bounds.west;
+        if (typeof map.fitBounds === "function" && (spanLat > 0.0005 || spanLon > 0.0005)) {
+          const bounds = new window.naver.maps.LatLngBounds(
+            new window.naver.maps.LatLng(cluster.bounds.south, cluster.bounds.west),
+            new window.naver.maps.LatLng(cluster.bounds.north, cluster.bounds.east)
+          );
+          map.fitBounds(bounds);
+        } else {
+          const nextZoom = Math.min(DEFAULT_MAX_CLUSTER_ZOOM + 1, curZoom + 2);
+          map.setCenter?.(new window.naver.maps.LatLng(cluster.lat, cluster.lon));
+          map.setZoom?.(nextZoom);
+          currentZoomRef.current = nextZoom;
+          setClusterZoom(nextZoom);
+        }
+        return;
+      }
+
+      openClusterListInfoWindow(map, marker, kind, cluster.items);
+    },
+    [openClusterListInfoWindow]
+  );
 
   const reportViewport = useCallback(() => {
     if (!isVisibleRef.current) return;
@@ -288,7 +461,7 @@ export const NaverMap: React.FC<NaverMapProps> = ({
     onViewportChangeRef.current?.({ center: { lat, lng }, zoom: z, bounds });
   }, []);
 
-  // 제어된 `stays` prop 기반으로 마커 동기화 (지도 이동 시 자동 재조회/초기화 없음)
+  // 제어된 `stays` prop 기반 마커 + 클러스터 동기화 (지도 이동 시 자동 재조회/초기화 없음)
   useEffect(() => {
     const map = mapInstanceRef.current;
     if (!mapReady || !map || !window.naver?.maps) return;
@@ -301,11 +474,73 @@ export const NaverMap: React.FC<NaverMapProps> = ({
     markersRef.current = [];
     staysCacheRef.current.clear();
 
-    const visibleStays = stays.slice(0, 150);
-    visibleStays.forEach((s) => staysCacheRef.current.set(s.id, s));
+    const rankMap = new Map<string, number>();
+    const points = stays
+      .filter((s) => Number.isFinite(s.lat) && Number.isFinite(s.lon))
+      .map((s, idx) => {
+        staysCacheRef.current.set(s.id, s);
+        rankMap.set(s.id, idx + 1);
+        return { id: s.id, lat: s.lat, lon: s.lon, item: s };
+      });
 
-    visibleStays.forEach((stay, index) => {
-      const rank = index + 1;
+    const nodes = clusterPoints(points, clusterZoom, {
+      gridSizePx: DEFAULT_CLUSTER_GRID_PX,
+      maxClusterZoom: DEFAULT_MAX_CLUSTER_ZOOM,
+    });
+
+    nodes.forEach((node, nodeIdx) => {
+      if (node.kind === "cluster") {
+        const sizePx = CLUSTER_SIZE_PX[node.tier];
+        const minBortle = node.items.reduce<number | null>((acc, s) => {
+          const g = getStayBortleGrade(s);
+          if (g === null) return acc;
+          return acc === null ? g : Math.min(acc, g);
+        }, null);
+        const subLabel = minBortle !== null ? `B${minBortle}~` : "";
+        const clusterHtml = `
+          <div style="
+            width: ${sizePx}px;
+            height: ${sizePx}px;
+            border-radius: 9999px;
+            background: radial-gradient(circle at 30% 30%, rgba(103, 215, 247, 0.96), rgba(8, 145, 178, 0.94));
+            border: 2px solid #e0f7ff;
+            box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5), 0 0 14px rgba(0, 229, 255, 0.45);
+            color: #07131e;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            line-height: 1.05;
+            font-family: -apple-system, sans-serif;
+            cursor: pointer;
+            transform: translate(-50%, -50%);
+            transition: transform 0.15s ease;
+          " onmouseover="this.style.transform='translate(-50%, -50%) scale(1.08)'" onmouseout="this.style.transform='translate(-50%, -50%) scale(1)'">
+            <span style="font-size: ${node.tier === "lg" ? 15 : 13}px; font-weight: 800;">${node.count}</span>
+            ${subLabel ? `<span style="font-size: 9px; font-weight: 700; opacity: 0.9;">${subLabel}</span>` : ""}
+          </div>
+        `;
+
+        const marker = new window.naver.maps.Marker({
+          position: new window.naver.maps.LatLng(node.lat, node.lon),
+          map: markerModeRef.current === "stays" ? map : null,
+          icon: {
+            content: clusterHtml,
+            anchor: new window.naver.maps.Point(0, 0),
+          },
+          zIndex: 240 + Math.min(50, node.count),
+        });
+
+        window.naver.maps.Event.addListener(marker, "click", () => {
+          handleClusterClick(map, marker, node, "stays");
+        });
+
+        markersRef.current.push(marker);
+        return;
+      }
+
+      const stay = node.item;
+      const rank = rankMap.get(stay.id) ?? nodeIdx + 1;
       const isSelected = selectedStayId === stay.id;
       const bortleGrade = getStayBortleGrade(stay);
       const bortleMeta = getBortleMeta(bortleGrade, stay.lpValue);
@@ -358,12 +593,12 @@ export const NaverMap: React.FC<NaverMapProps> = ({
 
       const marker = new window.naver.maps.Marker({
         position: new window.naver.maps.LatLng(stay.lat, stay.lon),
-        map: map,
+        map: markerModeRef.current === "stays" ? map : null,
         icon: {
           content: markerHtml,
           anchor: new window.naver.maps.Point(0, 0),
         },
-        zIndex: isSelected ? 300 : Math.max(10, 200 - index),
+        zIndex: isSelected ? 300 : Math.max(10, 200 - nodeIdx),
       });
 
       // 마커 클릭 시 인포윈도우 오픈
@@ -441,24 +676,159 @@ export const NaverMap: React.FC<NaverMapProps> = ({
           </div>
         `;
 
-        if (!infoWindowRef.current) {
-          infoWindowRef.current = new window.naver.maps.InfoWindow({
-            content: infoContent,
-            backgroundColor: "transparent",
-            borderColor: "transparent",
-            borderWidth: 0,
-            anchorSize: new window.naver.maps.Size(0, 0),
-          });
-        } else {
-          infoWindowRef.current.setContent(infoContent);
-        }
-
-        infoWindowRef.current.open(map, marker);
+        openInfoWindow(map, marker, infoContent);
       });
 
       markersRef.current.push(marker);
     });
-  }, [stays, mapReady, selectedStayId]);
+  }, [stays, mapReady, selectedStayId, clusterZoom, handleClusterClick, openInfoWindow]);
+
+  // 관측 후기 마커 + 클러스터 풀 구축 (유효 좌표 보유 후기만 생성, 표시 여부는 markerMode에 따름)
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    if (!mapReady || !map || !window.naver?.maps) return;
+
+    observationMarkersRef.current.forEach((m) => m.setMap(null));
+    observationMarkersRef.current = [];
+
+    const points = observations
+      .filter(isMappableObservation)
+      .map((obs) => ({
+        id: String(obs.id),
+        lat: obs.lat as number,
+        lon: obs.lon as number,
+        item: obs,
+      }));
+
+    const nodes = clusterPoints(points, clusterZoom, {
+      gridSizePx: DEFAULT_CLUSTER_GRID_PX,
+      maxClusterZoom: DEFAULT_MAX_CLUSTER_ZOOM,
+    });
+
+    nodes.forEach((node, index) => {
+      if (node.kind === "cluster") {
+        const sizePx = CLUSTER_SIZE_PX[node.tier];
+        const clusterHtml = `
+          <div style="
+            width: ${sizePx}px;
+            height: ${sizePx}px;
+            border-radius: 9999px;
+            background: radial-gradient(circle at 30% 30%, rgba(251, 191, 36, 0.96), rgba(217, 119, 6, 0.94));
+            border: 2px solid #fef3c7;
+            box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5), 0 0 14px rgba(245, 158, 11, 0.45);
+            color: #07131e;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            line-height: 1.05;
+            font-family: -apple-system, sans-serif;
+            cursor: pointer;
+            transform: translate(-50%, -50%);
+            transition: transform 0.15s ease;
+          " onmouseover="this.style.transform='translate(-50%, -50%) scale(1.08)'" onmouseout="this.style.transform='translate(-50%, -50%) scale(1)'">
+            <span style="font-size: 9px; font-weight: 800;">★</span>
+            <span style="font-size: ${node.tier === "lg" ? 15 : 13}px; font-weight: 800;">${node.count}</span>
+          </div>
+        `;
+
+        const marker = new window.naver.maps.Marker({
+          position: new window.naver.maps.LatLng(node.lat, node.lon),
+          map: markerModeRef.current === "reviews" ? map : null,
+          icon: {
+            content: clusterHtml,
+            anchor: new window.naver.maps.Point(0, 0),
+          },
+          zIndex: 240 + Math.min(50, node.count),
+        });
+
+        window.naver.maps.Event.addListener(marker, "click", () => {
+          handleClusterClick(map, marker, node, "reviews");
+        });
+
+        observationMarkersRef.current.push(marker);
+        return;
+      }
+
+      const obs = node.item;
+      const shortTitle = obs.title.length > 10 ? obs.title.slice(0, 10) + "..." : obs.title;
+      const photoCount = Math.max(obs.media?.length || 0, obs.mediaCount || 0);
+      const badgeLabel = obs.bortleSnapshot
+        ? `Bortle ${obs.bortleSnapshot}`
+        : photoCount > 0
+          ? `사진 ${photoCount}`
+          : obs.category
+            ? OBSERVATION_CATEGORY_LABELS[obs.category]
+            : "후기";
+
+      const markerHtml = `
+        <div style="
+          display: flex;
+          align-items: center;
+          gap: 4px;
+          background: rgba(15, 23, 42, 0.95);
+          color: white;
+          padding: 4px 8px 4px 4px;
+          border-radius: 9999px;
+          border: 1.5px solid #f59e0b;
+          box-shadow: 0 4px 12px rgba(0,0,0,0.5), 0 0 10px rgba(245,158,11,0.35);
+          cursor: pointer;
+          font-family: -apple-system, sans-serif;
+          transform: translate(-50%, -100%);
+          white-space: nowrap;
+          transition: transform 0.15s ease;
+        " onmouseover="this.style.transform='translate(-50%, -105%) scale(1.08)'" onmouseout="this.style.transform='translate(-50%, -100%) scale(1)'">
+          <span style="
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            width: 20px;
+            height: 20px;
+            background: #f59e0b;
+            color: #0f172a;
+            font-size: 11px;
+            font-weight: 800;
+            border-radius: 50%;
+          ">★</span>
+          <span style="font-size: 11px; font-weight: 600; color: #fef3c7; padding-right: 2px;">
+            ${escapeHtml(shortTitle)}
+          </span>
+          <span style="font-size: 9px; color: #fcd34d; font-weight: bold; background: rgba(245,158,11,0.16); padding: 1px 5px; border-radius: 4px;">
+            ${escapeHtml(badgeLabel)}
+          </span>
+        </div>
+      `;
+
+      const marker = new window.naver.maps.Marker({
+        position: new window.naver.maps.LatLng(obs.lat as number, obs.lon as number),
+        map: markerModeRef.current === "reviews" ? map : null,
+        icon: {
+          content: markerHtml,
+          anchor: new window.naver.maps.Point(0, 0),
+        },
+        zIndex: Math.max(10, 200 - index),
+      });
+
+      window.naver.maps.Event.addListener(marker, "click", () => {
+        onSelectObservationRef.current?.(obs);
+      });
+
+      observationMarkersRef.current.push(marker);
+    });
+  }, [observations, mapReady, clusterZoom, handleClusterClick]);
+
+  // 숙소 <-> 관측 후기 전환 시 재조회/재생성 없이 기존 마커 풀을 setMap(map | null)로 즉시 on/off
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    if (!mapReady || !map) return;
+
+    if (infoWindowRef.current) {
+      infoWindowRef.current.close?.();
+    }
+    const showStays = markerMode === "stays";
+    markersRef.current.forEach((m) => m.setMap(showStays ? map : null));
+    observationMarkersRef.current.forEach((m) => m.setMap(showStays ? null : map));
+  }, [markerMode, mapReady]);
 
   // 숨김(상세/목록 화면)에서 지도로 복귀할 때 이전 위치·줌·레이어 복원
   const wasVisibleRef = useRef<boolean>(isVisible);
@@ -627,6 +997,8 @@ export const NaverMap: React.FC<NaverMapProps> = ({
           const z = map.getZoom();
           if (typeof z === "number" && Number.isFinite(z)) {
             currentZoomRef.current = z;
+            const rounded = Math.round(z);
+            setClusterZoom((prev) => (prev === rounded ? prev : rounded));
           }
         });
 
@@ -641,6 +1013,8 @@ export const NaverMap: React.FC<NaverMapProps> = ({
           const z = map.getZoom();
           const lat = c.lat();
           const lng = c.lng();
+          const rounded = Math.round(z);
+          setClusterZoom((prev) => (prev === rounded ? prev : rounded));
           reportViewport();
           if (!hasInitialIdleRef.current) {
             hasInitialIdleRef.current = true;
@@ -703,6 +1077,8 @@ export const NaverMap: React.FC<NaverMapProps> = ({
       }
       markersRef.current.forEach((m) => m.setMap(null));
       markersRef.current = [];
+      observationMarkersRef.current.forEach((m) => m.setMap(null));
+      observationMarkersRef.current = [];
       layerHubRef.current?.detachMap();
       if (mapInstanceRef.current) {
         mapInstanceRef.current.destroy?.();
