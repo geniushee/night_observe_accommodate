@@ -3,6 +3,7 @@ import type { StayItem } from "../../types/stay";
 import {
   OBSERVATION_CATEGORY_LABELS,
   type AreaTab,
+  type ObservationCategory,
   type ObservationItem,
 } from "../../types/mvp";
 import { fetchStaysList, formatUtcToKst } from "../../utils/api";
@@ -18,7 +19,20 @@ import {
   type StaySearchQuery,
   type StaySortMode,
 } from "../../utils/staySearch";
+import type { ObservationSearchQuery } from "../../utils/observationSearch";
 import { ChevronRight, ExternalLink, Search } from "lucide-react";
+
+const OBSERVATION_CATEGORY_FILTER_OPTIONS: {
+  id: ObservationCategory | undefined;
+  label: string;
+}[] = [
+  { id: undefined, label: "전체" },
+  { id: "observation", label: OBSERVATION_CATEGORY_LABELS.observation },
+  { id: "stay", label: OBSERVATION_CATEGORY_LABELS.stay },
+  { id: "travel", label: OBSERVATION_CATEGORY_LABELS.travel },
+  { id: "photo", label: OBSERVATION_CATEGORY_LABELS.photo },
+  { id: "general", label: OBSERVATION_CATEGORY_LABELS.general },
+];
 
 interface AreaListPageProps {
   activeTab: AreaTab;
@@ -37,6 +51,14 @@ interface AreaListPageProps {
   hasSearchedBounds?: boolean;
   onSearchStays?: (patch: Partial<StaySearchQuery>) => void;
   onLoadMoreStays?: () => void;
+  totalObservations?: number;
+  hasMoreObservations?: boolean;
+  loadingObservations?: boolean;
+  loadingMoreObservations?: boolean;
+  obsError?: string | null;
+  obsSearchState?: ObservationSearchQuery;
+  onSearchObservations?: (patch: Partial<ObservationSearchQuery>) => void;
+  onLoadMoreObservations?: () => void;
 }
 
 export const AreaListPage: React.FC<AreaListPageProps> = ({
@@ -56,6 +78,14 @@ export const AreaListPage: React.FC<AreaListPageProps> = ({
   hasSearchedBounds = false,
   onSearchStays,
   onLoadMoreStays,
+  totalObservations,
+  hasMoreObservations = false,
+  loadingObservations = false,
+  loadingMoreObservations = false,
+  obsError = null,
+  obsSearchState,
+  onSearchObservations,
+  onLoadMoreObservations,
 }) => {
   const isControlled = Boolean(onSearchStays);
 
@@ -93,6 +123,7 @@ export const AreaListPage: React.FC<AreaListPageProps> = ({
   const [failedImageIds, setFailedImageIds] = useState<Set<string>>(() => new Set());
 
   const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const obsSentinelRef = useRef<HTMLDivElement | null>(null);
 
   const markImageFailed = (stayId: string) => {
     setFailedImageIds((prev) => {
@@ -201,7 +232,7 @@ export const AreaListPage: React.FC<AreaListPageProps> = ({
 
   const triggerLoadMore = isControlled ? onLoadMoreStays : handleStandaloneLoadMore;
 
-  // 무한 스크롤 IntersectionObserver
+  // 숙소 무한 스크롤 IntersectionObserver
   useEffect(() => {
     if (
       activeTab !== "stays" ||
@@ -228,7 +259,44 @@ export const AreaListPage: React.FC<AreaListPageProps> = ({
     return () => observer.disconnect();
   }, [activeTab, resolvedHasMore, resolvedLoading, resolvedLoadingMore, triggerLoadMore]);
 
+  // 후기 무한 스크롤 IntersectionObserver
+  useEffect(() => {
+    if (
+      activeTab !== "reviews" ||
+      !hasMoreObservations ||
+      loadingObservations ||
+      loadingMoreObservations ||
+      !onLoadMoreObservations ||
+      typeof IntersectionObserver === "undefined"
+    ) {
+      return;
+    }
+    const sentinel = obsSentinelRef.current;
+    if (!sentinel) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          onLoadMoreObservations();
+        }
+      },
+      { rootMargin: "200px" }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [
+    activeTab,
+    hasMoreObservations,
+    loadingObservations,
+    loadingMoreObservations,
+    onLoadMoreObservations,
+  ]);
+
   const remainingCount = Math.max(0, resolvedTotal - displayedStays.length);
+  const resolvedObsTotal = totalObservations ?? observations.length;
+  const obsRemainingCount = Math.max(0, resolvedObsTotal - observations.length);
+  const activeObsScope = obsSearchState?.scope ?? "all";
+  const activeObsCategory = obsSearchState?.category;
 
   return (
     <div className="w-full max-w-3xl mx-auto px-4 md:px-6 pt-5 pb-24 md:pb-12">
@@ -264,7 +332,7 @@ export const AreaListPage: React.FC<AreaListPageProps> = ({
               : "bg-[#121c2c] text-slate-300 border border-white/[0.08] hover:text-white"
           }`}
         >
-          관측 · 여행 후기
+          관측 · 여행 후기{resolvedObsTotal > 0 ? ` (${resolvedObsTotal})` : ""}
         </button>
       </div>
 
@@ -525,14 +593,92 @@ export const AreaListPage: React.FC<AreaListPageProps> = ({
         </section>
       ) : (
         <section className="mt-6">
-          <div className="mb-3.5">
-            <h2 className="text-base font-bold text-white">공개 후기</h2>
-            <p className="text-xs text-slate-400 mt-0.5">최근 작성 순</p>
+          <div className="mb-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <div>
+                <h2 className="text-base font-bold text-white">공개 후기</h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  총 {resolvedObsTotal}건 중 {observations.length}건 표시 · 최근 작성 순
+                  {onSearchObservations
+                    ? ` · ${activeObsScope === "viewport" ? "선택 지도 범위" : "전국 전체"}`
+                    : ""}
+                </p>
+              </div>
+
+              {onSearchObservations && (
+                <div className="inline-flex rounded-xl bg-[#0f1826] p-1 border border-white/10 self-start">
+                  <button
+                    type="button"
+                    onClick={() => onSearchObservations({ scope: "all" })}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer ${
+                      activeObsScope === "all"
+                        ? "bg-amber-950/80 text-amber-300"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    전국 전체
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSearchObservations({ scope: "viewport" })}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer ${
+                      activeObsScope === "viewport"
+                        ? "bg-amber-950/80 text-amber-300"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    선택 지도 범위
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {onSearchObservations && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {OBSERVATION_CATEGORY_FILTER_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id ?? "all"}
+                    type="button"
+                    onClick={() => onSearchObservations({ category: opt.id })}
+                    className={`px-2.5 py-1.5 rounded-xl text-[11px] font-semibold border transition cursor-pointer shrink-0 ${
+                      activeObsCategory === opt.id
+                        ? "bg-amber-950/75 text-amber-300 border-amber-400/40"
+                        : "bg-[#0f1826] text-slate-400 border-white/10 hover:text-slate-200"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
-          {observations.length === 0 ? (
+          {obsError && (
+            <div className="mb-3 p-3 rounded-xl bg-rose-950/40 border border-rose-500/30 text-xs text-rose-200">
+              {obsError}
+            </div>
+          )}
+
+          {loadingObservations && observations.length === 0 ? (
             <div className="p-8 rounded-2xl bg-[#0f1826] border border-white/[0.08] text-center text-xs text-slate-400">
-              아직 등록된 공개 후기가 없어요.
+              공개 후기를 불러오는 중...
+            </div>
+          ) : observations.length === 0 ? (
+            <div className="p-8 rounded-2xl bg-[#0f1826] border border-white/[0.08] text-center space-y-3">
+              <p className="text-xs text-slate-400">
+                {activeObsScope === "viewport"
+                  ? "선택한 지도 범위에 등록된 공개 후기가 없어요."
+                  : "아직 등록된 공개 후기가 없어요."}
+              </p>
+              {onSearchObservations && activeObsScope === "viewport" && (
+                <button
+                  type="button"
+                  onClick={() => onSearchObservations({ scope: "all" })}
+                  className="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#07131e] text-xs font-bold transition cursor-pointer"
+                >
+                  전국 전체 후기 보기
+                </button>
+              )}
             </div>
           ) : (
             <div className="space-y-3">
@@ -590,6 +736,25 @@ export const AreaListPage: React.FC<AreaListPageProps> = ({
                   </div>
                 );
               })}
+
+              {/* 후기 무한 스크롤 센티넬 & 수동 더 보기 버튼 */}
+              <div ref={obsSentinelRef} className="pt-2 text-center">
+                {loadingMoreObservations ? (
+                  <p className="text-xs text-amber-300 py-3">추가 후기를 불러오는 중...</p>
+                ) : hasMoreObservations && onLoadMoreObservations ? (
+                  <button
+                    type="button"
+                    onClick={onLoadMoreObservations}
+                    className="w-full py-2.5 rounded-xl bg-[#142033] hover:bg-[#1a2b44] text-xs font-semibold text-amber-300 border border-amber-400/30 transition cursor-pointer"
+                  >
+                    더 불러오기{obsRemainingCount > 0 ? ` (남은 ${obsRemainingCount}건)` : ""}
+                  </button>
+                ) : (
+                  <p className="text-xs text-slate-500 py-2">
+                    공개 후기를 모두 불러왔습니다.
+                  </p>
+                )}
+              </div>
             </div>
           )}
         </section>

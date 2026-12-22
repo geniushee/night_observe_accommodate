@@ -46,6 +46,13 @@ import type { LayerBounds } from "./utils/mapLayerManager";
 import { renderSimpleMarkdown } from "./utils/markdownLite";
 import { buildEditDraftFields, needsObservationDetail, resolveObservationDetailForEdit } from "./utils/observationDraft";
 import {
+  fetchObservationSearchPage,
+  isMappableObservation,
+  mergeUniqueObservations,
+  OBSERVATION_PAGE_SIZE,
+  type ObservationSearchQuery,
+} from "./utils/observationSearch";
+import {
   fetchStaySearchPage,
   hasViewportChangedSignificantly,
   mergeUniqueStays,
@@ -98,6 +105,10 @@ const INITIAL_STAY_SEARCH_QUERY: StaySearchQuery = {
   q: "",
   maxBortle: undefined,
   sort: "distance_asc",
+};
+const INITIAL_OBSERVATION_SEARCH_QUERY: ObservationSearchQuery = {
+  scope: "all",
+  category: undefined,
 };
 
 const INITIAL_BOOT_PATH = typeof window !== "undefined" ? window.location.pathname : "/";
@@ -454,8 +465,34 @@ export function App() {
   const [staySelectionSource, setStaySelectionSource] = useState<SelectionSource>("other");
   const [selectedSpot, setSelectedSpot] = useState<ObservationSpot>(MOCK_SPOTS[0]);
   const [areaTab, setAreaTab] = useState<AreaTab>("stays");
+  const [mapMarkerMode, setMapMarkerMode] = useState<AreaTab>("stays");
 
   const [publicObservations, setPublicObservations] = useState<ObservationItem[]>([]);
+  const [obsTotal, setObsTotal] = useState<number>(0);
+  const [obsHasMore, setObsHasMore] = useState<boolean>(false);
+  const [obsLoading, setObsLoading] = useState<boolean>(false);
+  const [obsLoadingMore, setObsLoadingMore] = useState<boolean>(false);
+  const [obsError, setObsError] = useState<string | null>(null);
+  const [obsSearchQuery, setObsSearchQuery] = useState<ObservationSearchQuery>(
+    INITIAL_OBSERVATION_SEARCH_QUERY
+  );
+  const [obsSearchedViewport, setObsSearchedViewport] = useState<MapViewport | null>(null);
+  const [obsMapMovedSinceSearch, setObsMapMovedSinceSearch] = useState<boolean>(false);
+
+  const obsSearchAbortRef = useRef<AbortController | null>(null);
+  const obsSearchSeqRef = useRef<number>(0);
+  const obsSearchQueryRef = useRef<ObservationSearchQuery>(INITIAL_OBSERVATION_SEARCH_QUERY);
+  const obsSearchedViewportRef = useRef<MapViewport | null>(null);
+  const obsNextOffsetRef = useRef<number>(0);
+
+  useEffect(() => {
+    obsSearchQueryRef.current = obsSearchQuery;
+  }, [obsSearchQuery]);
+
+  useEffect(() => {
+    obsSearchedViewportRef.current = obsSearchedViewport;
+  }, [obsSearchedViewport]);
+
   const [myObservations, setMyObservations] = useState<ObservationItem[]>([]);
   const [loadingMyObservations, setLoadingMyObservations] = useState(false);
   const [myObservationsError, setMyObservationsError] = useState<string | null>(null);
@@ -477,14 +514,74 @@ export function App() {
   const lastTrackedRouteKeyRef = useRef<string | null>(null);
   const authCallbackTrackedRef = useRef<boolean>(false);
 
+  const executeObservationSearch = useCallback(
+    async (
+      nextQuery: ObservationSearchQuery,
+      targetViewport: MapViewport | null,
+      mode: "reset" | "append"
+    ) => {
+      if (mode === "reset") {
+        obsSearchAbortRef.current?.abort();
+      }
+
+      const controller = new AbortController();
+      obsSearchAbortRef.current = controller;
+      const seq = ++obsSearchSeqRef.current;
+
+      if (mode === "reset") {
+        setObsLoading(true);
+        setObsError(null);
+      } else {
+        setObsLoadingMore(true);
+      }
+
+      const offset = mode === "reset" ? 0 : obsNextOffsetRef.current;
+
+      try {
+        const res = await fetchObservationSearchPage({
+          query: nextQuery,
+          viewport: targetViewport,
+          offset,
+          pageSize: OBSERVATION_PAGE_SIZE,
+          signal: controller.signal,
+        });
+
+        if (controller.signal.aborted || seq !== obsSearchSeqRef.current) return;
+
+        if (mode === "reset") {
+          setPublicObservations(res.items);
+          setObsSearchedViewport(nextQuery.scope === "viewport" ? targetViewport : null);
+          setObsMapMovedSinceSearch(false);
+        } else {
+          setPublicObservations((prev) => mergeUniqueObservations(prev, res.items));
+        }
+
+        obsNextOffsetRef.current = res.nextOffset;
+        setObsTotal(res.total);
+        setObsHasMore(res.hasMore);
+        setObsError(null);
+      } catch (err) {
+        if ((err as Error).name === "AbortError" || seq !== obsSearchSeqRef.current) return;
+        const msg =
+          err instanceof Error ? err.message : "공개 후기를 불러오는 중 오류가 발생했습니다.";
+        setObsError(msg);
+      } finally {
+        if (seq === obsSearchSeqRef.current) {
+          setObsLoading(false);
+          setObsLoadingMore(false);
+        }
+      }
+    },
+    []
+  );
+
   const loadPublicObservations = useCallback(async () => {
-    try {
-      const res = await fetchObservations({ status: "PUBLISHED", limit: 30 });
-      setPublicObservations(res.items);
-    } catch {
-      // 서버 미기동 시 기존 상태 유지
-    }
-  }, []);
+    await executeObservationSearch(
+      obsSearchQueryRef.current,
+      obsSearchedViewportRef.current,
+      "reset"
+    );
+  }, [executeObservationSearch]);
 
   const loadMyObservations = useCallback(async () => {
     setLoadingMyObservations(true);
@@ -984,7 +1081,14 @@ export function App() {
     async (logId: number) => {
       await deleteObservation(logId);
       setMyObservations((prev) => prev.filter((item) => item.id !== logId));
-      setPublicObservations((prev) => prev.filter((item) => item.id !== logId));
+      setPublicObservations((prev) => {
+        const next = prev.filter((item) => item.id !== logId);
+        if (next.length !== prev.length) {
+          setObsTotal((t) => Math.max(0, t - 1));
+          obsNextOffsetRef.current = Math.max(0, obsNextOffsetRef.current - 1);
+        }
+        return next;
+      });
     },
     []
   );
@@ -1077,6 +1181,11 @@ export function App() {
           hasViewportChangedSignificantly(vp, searchedViewportRef.current)
         );
       }
+      if (obsSearchQueryRef.current.scope === "viewport" && obsSearchedViewportRef.current) {
+        setObsMapMovedSinceSearch(
+          hasViewportChangedSignificantly(vp, obsSearchedViewportRef.current)
+        );
+      }
     },
     [executeStaySearch]
   );
@@ -1109,13 +1218,49 @@ export function App() {
     void executeStaySearch(staySearchQueryRef.current, targetViewport, "append");
   }, [executeStaySearch, mapViewport, staysHasMore, staysLoading, staysLoadingMore]);
 
+  const handleSearchCurrentMapObservations = useCallback(() => {
+    const nextQuery: ObservationSearchQuery = {
+      ...obsSearchQueryRef.current,
+      scope: "viewport",
+    };
+    setObsSearchQuery(nextQuery);
+    void executeObservationSearch(nextQuery, mapViewport, "reset");
+  }, [executeObservationSearch, mapViewport]);
+
+  const handleUpdateObservationSearch = useCallback(
+    (patch: Partial<ObservationSearchQuery>) => {
+      const nextQuery: ObservationSearchQuery = {
+        ...obsSearchQueryRef.current,
+        ...patch,
+      };
+      setObsSearchQuery(nextQuery);
+      const targetViewport =
+        nextQuery.scope === "viewport"
+          ? (obsSearchedViewportRef.current ?? mapViewport)
+          : null;
+      void executeObservationSearch(nextQuery, targetViewport, "reset");
+    },
+    [executeObservationSearch, mapViewport]
+  );
+
+  const handleLoadMoreObservations = useCallback(() => {
+    if (!obsHasMore || obsLoading || obsLoadingMore) return;
+    const targetViewport =
+      obsSearchQueryRef.current.scope === "viewport"
+        ? (obsSearchedViewportRef.current ?? mapViewport)
+        : null;
+    void executeObservationSearch(obsSearchQueryRef.current, targetViewport, "append");
+  }, [executeObservationSearch, mapViewport, obsHasMore, obsLoading, obsLoadingMore]);
+
   useEffect(() => {
     return () => {
       staySearchAbortRef.current?.abort();
+      obsSearchAbortRef.current?.abort();
     };
   }, []);
 
   const isMapRoute = route === "map";
+  const mappableObservationsCount = publicObservations.filter(isMappableObservation).length;
 
   return (
     <div
@@ -1159,48 +1304,84 @@ export function App() {
               initialCenter={mapViewport.center}
               initialZoom={mapViewport.zoom}
               stays={stays}
+              observations={publicObservations}
+              markerMode={mapMarkerMode}
               onViewportChange={handleViewportChange}
               selectedStayId={selectedStay?.id ?? null}
               onSelectStay={(stay) => handleOpenStayDetail(stay, "map_marker")}
+              onSelectObservation={handleOpenObservationPreview}
               onSelectSpot={handleOpenSpotDetail}
               onLightPollutionStatusChange={handleLightPollutionStatusChange}
             />
           </div>
 
-          {/* 수동 지도 숙소 검색 트리거 (지도 이동 시 자동 초기화 없이 사용자가 원할 때 검색) */}
+          {/* 수동 지도 숙소 검색 트리거 / 관측 후기 마커 상태 표시 */}
           <div className="absolute top-4 left-1/2 -translate-x-1/2 z-30 pointer-events-auto">
-            <button
-              type="button"
-              disabled={staysLoading}
-              onClick={handleSearchCurrentMap}
-              className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs md:text-[13px] transition cursor-pointer backdrop-blur-md border shadow-xl disabled:opacity-70 ${
-                mapMovedSinceSearch
-                  ? "bg-[#62d9f7] hover:bg-[#7be2fb] text-[#07131e] font-bold border-[#7be2fb]"
-                  : "bg-[#0f1826]/92 hover:bg-[#16263d] text-slate-100 font-semibold border-white/15"
-              }`}
-            >
-              {staysLoading ? (
-                <>
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                  숙소 검색 중...
-                </>
-              ) : mapMovedSinceSearch ? (
-                <>
-                  <Search className="w-3.5 h-3.5" />
-                  이 지도에서 숙소 검색
-                </>
-              ) : (
-                <>
-                  <Search className="w-3.5 h-3.5 text-[#62d9f7]" />
-                  <span>현재 지도 다시 검색</span>
-                  {staysTotal > 0 && (
-                    <span className="px-1.5 py-0.5 rounded-full bg-[#16273d] text-[#7be2fb] text-[10px] font-mono">
-                      {stays.length}/{staysTotal}
+            {mapMarkerMode === "stays" ? (
+              <button
+                type="button"
+                disabled={staysLoading}
+                onClick={handleSearchCurrentMap}
+                className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs md:text-[13px] transition cursor-pointer backdrop-blur-md border shadow-xl disabled:opacity-70 ${
+                  mapMovedSinceSearch
+                    ? "bg-[#62d9f7] hover:bg-[#7be2fb] text-[#07131e] font-bold border-[#7be2fb]"
+                    : "bg-[#0f1826]/92 hover:bg-[#16263d] text-slate-100 font-semibold border-white/15"
+                }`}
+              >
+                {staysLoading ? (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    숙소 검색 중...
+                  </>
+                ) : mapMovedSinceSearch ? (
+                  <>
+                    <Search className="w-3.5 h-3.5" />
+                    이 지도에서 숙소 검색
+                  </>
+                ) : (
+                  <>
+                    <Search className="w-3.5 h-3.5 text-[#62d9f7]" />
+                    <span>현재 지도 다시 검색</span>
+                    {staysTotal > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-[#16273d] text-[#7be2fb] text-[10px] font-mono">
+                        {stays.length}/{staysTotal}
+                      </span>
+                    )}
+                  </>
+                )}
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={obsLoading}
+                onClick={handleSearchCurrentMapObservations}
+                className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs md:text-[13px] transition cursor-pointer backdrop-blur-md border shadow-xl disabled:opacity-70 ${
+                  obsMapMovedSinceSearch
+                    ? "bg-amber-400 hover:bg-amber-300 text-[#07131e] font-bold border-amber-300"
+                    : "bg-[#0f1826]/92 hover:bg-[#1a2232] text-amber-200 font-semibold border-amber-400/35"
+                }`}
+              >
+                {obsLoading ? (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    후기 검색 중...
+                  </>
+                ) : obsMapMovedSinceSearch ? (
+                  <>
+                    <Search className="w-3.5 h-3.5" />
+                    이 지도에서 후기 검색
+                  </>
+                ) : (
+                  <>
+                    <span className="text-amber-400">★</span>
+                    <span>이 지도에서 후기 검색</span>
+                    <span className="px-1.5 py-0.5 rounded-full bg-amber-950/80 text-amber-300 text-[10px] font-mono">
+                      지도 {mappableObservationsCount}/{obsTotal || publicObservations.length}
                     </span>
-                  )}
-                </>
-              )}
-            </button>
+                  </>
+                )}
+              </button>
+            )}
           </div>
 
           <div className="md:absolute md:top-5 md:right-5 md:z-30">
@@ -1259,6 +1440,9 @@ export function App() {
               isVisible={isMapRoute}
               stays={stays}
               observations={publicObservations}
+              activeTab={mapMarkerMode}
+              onChangeActiveTab={setMapMarkerMode}
+              mappableObservationsCount={mappableObservationsCount}
               totalStays={staysTotal}
               hasMoreStays={staysHasMore}
               loadingStays={staysLoading}
@@ -1267,6 +1451,14 @@ export function App() {
               searchState={staySearchQuery}
               onSearchStays={handleUpdateStaySearch}
               onLoadMoreStays={handleLoadMoreStays}
+              totalObservations={obsTotal}
+              hasMoreObservations={obsHasMore}
+              loadingObservations={obsLoading}
+              loadingMoreObservations={obsLoadingMore}
+              obsError={obsError}
+              obsSearchState={obsSearchQuery}
+              onSearchObservations={handleUpdateObservationSearch}
+              onLoadMoreObservations={handleLoadMoreObservations}
               onOpenStayDetail={(stay) => handleOpenStayDetail(stay, "list")}
               onOpenObservationDetail={handleOpenObservationPreview}
               onOpenAreaList={handleOpenAreaList}
@@ -1282,7 +1474,10 @@ export function App() {
           {route === "area-list" && (
             <AreaListPage
               activeTab={areaTab}
-              onChangeTab={setAreaTab}
+              onChangeTab={(nextTab) => {
+                setAreaTab(nextTab);
+                setMapMarkerMode(nextTab);
+              }}
               stays={stays}
               observations={publicObservations}
               totalStays={staysTotal}
@@ -1294,6 +1489,14 @@ export function App() {
               hasSearchedBounds={Boolean(searchedViewport?.bounds)}
               onSearchStays={handleUpdateStaySearch}
               onLoadMoreStays={handleLoadMoreStays}
+              totalObservations={obsTotal}
+              hasMoreObservations={obsHasMore}
+              loadingObservations={obsLoading}
+              loadingMoreObservations={obsLoadingMore}
+              obsError={obsError}
+              obsSearchState={obsSearchQuery}
+              onSearchObservations={handleUpdateObservationSearch}
+              onLoadMoreObservations={handleLoadMoreObservations}
               onSelectStay={(stay) => handleOpenStayDetail(stay, "list")}
               onSelectObservation={handleOpenObservationPreview}
               onBackToMap={() => handleNavigate("map")}

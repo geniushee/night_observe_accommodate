@@ -1,6 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { StayItem } from "../../types/stay";
-import type { AreaTab, ObservationItem } from "../../types/mvp";
+import {
+  OBSERVATION_CATEGORY_LABELS,
+  type AreaTab,
+  type ObservationItem,
+} from "../../types/mvp";
 import { formatUtcToKst } from "../../utils/api";
 import {
   formatBortleShort,
@@ -8,12 +12,16 @@ import {
   getStayBortleGrade,
 } from "../../utils/lightPollution";
 import type { StaySearchQuery, StaySortMode } from "../../utils/staySearch";
+import type { ObservationSearchQuery } from "../../utils/observationSearch";
 import { Search } from "lucide-react";
 
 interface AreaExplorePanelProps {
   isVisible?: boolean;
   stays: StayItem[];
   observations: ObservationItem[];
+  activeTab?: AreaTab;
+  onChangeActiveTab?: (tab: AreaTab) => void;
+  mappableObservationsCount?: number;
   onOpenStayDetail: (stay: StayItem) => void;
   onOpenObservationDetail: (obs: ObservationItem) => void;
   onOpenAreaList: (tab: AreaTab) => void;
@@ -25,12 +33,23 @@ interface AreaExplorePanelProps {
   searchState?: StaySearchQuery;
   onSearchStays?: (patch: Partial<StaySearchQuery>) => void;
   onLoadMoreStays?: () => void;
+  totalObservations?: number;
+  hasMoreObservations?: boolean;
+  loadingObservations?: boolean;
+  loadingMoreObservations?: boolean;
+  obsError?: string | null;
+  obsSearchState?: ObservationSearchQuery;
+  onSearchObservations?: (patch: Partial<ObservationSearchQuery>) => void;
+  onLoadMoreObservations?: () => void;
 }
 
 export const AreaExplorePanel: React.FC<AreaExplorePanelProps> = ({
   isVisible = true,
   stays,
   observations,
+  activeTab: controlledActiveTab,
+  onChangeActiveTab,
+  mappableObservationsCount,
   onOpenStayDetail,
   onOpenObservationDetail,
   onOpenAreaList,
@@ -42,9 +61,18 @@ export const AreaExplorePanel: React.FC<AreaExplorePanelProps> = ({
   searchState,
   onSearchStays,
   onLoadMoreStays,
+  totalObservations,
+  hasMoreObservations = false,
+  loadingObservations = false,
+  loadingMoreObservations = false,
+  obsError = null,
+  obsSearchState,
+  onSearchObservations,
+  onLoadMoreObservations,
 }) => {
   const [expanded, setExpanded] = useState(false);
-  const [activeTab, setActiveTab] = useState<AreaTab>("stays");
+  const [localActiveTab, setLocalActiveTab] = useState<AreaTab>("stays");
+  const activeTab: AreaTab = controlledActiveTab ?? localActiveTab;
   const [failedImageIds, setFailedImageIds] = useState<Set<string>>(() => new Set());
   const [keywordInput, setKeywordInput] = useState(searchState?.q ?? "");
 
@@ -52,22 +80,28 @@ export const AreaExplorePanel: React.FC<AreaExplorePanelProps> = ({
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const savedScrollTopRef = useRef<number>(0);
 
+  const obsScrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const obsSentinelRef = useRef<HTMLDivElement | null>(null);
+  const savedObsScrollTopRef = useRef<number>(0);
+
   useEffect(() => {
     setKeywordInput(searchState?.q ?? "");
   }, [searchState?.q]);
 
   // 상세/목록에서 지도로 복귀 시 패널 스크롤 위치 복원
   useEffect(() => {
-    if (!isVisible || !expanded || activeTab !== "stays") return;
+    if (!isVisible || !expanded) return;
     const rafId = window.requestAnimationFrame(() => {
-      if (scrollContainerRef.current) {
+      if (activeTab === "stays" && scrollContainerRef.current) {
         scrollContainerRef.current.scrollTop = savedScrollTopRef.current;
+      } else if (activeTab === "reviews" && obsScrollContainerRef.current) {
+        obsScrollContainerRef.current.scrollTop = savedObsScrollTopRef.current;
       }
     });
     return () => window.cancelAnimationFrame(rafId);
   }, [isVisible, expanded, activeTab]);
 
-  // 스크롤 하단 도달 시 자동으로 다음 페이지 로드
+  // 숙소 스크롤 하단 도달 시 자동으로 다음 페이지 로드
   useEffect(() => {
     if (
       !expanded ||
@@ -98,6 +132,44 @@ export const AreaExplorePanel: React.FC<AreaExplorePanelProps> = ({
     return () => observer.disconnect();
   }, [expanded, activeTab, hasMoreStays, loadingStays, loadingMoreStays, onLoadMoreStays]);
 
+  // 후기 스크롤 하단 도달 시 자동으로 다음 페이지 로드
+  useEffect(() => {
+    if (
+      !expanded ||
+      activeTab !== "reviews" ||
+      !hasMoreObservations ||
+      loadingObservations ||
+      loadingMoreObservations ||
+      !onLoadMoreObservations ||
+      typeof IntersectionObserver === "undefined"
+    ) {
+      return;
+    }
+    const sentinel = obsSentinelRef.current;
+    if (!sentinel) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          onLoadMoreObservations();
+        }
+      },
+      {
+        root: obsScrollContainerRef.current,
+        rootMargin: "120px",
+      }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [
+    expanded,
+    activeTab,
+    hasMoreObservations,
+    loadingObservations,
+    loadingMoreObservations,
+    onLoadMoreObservations,
+  ]);
+
   const markImageFailed = (stayId: string) => {
     setFailedImageIds((prev) => {
       if (prev.has(stayId)) return prev;
@@ -107,14 +179,40 @@ export const AreaExplorePanel: React.FC<AreaExplorePanelProps> = ({
     });
   };
 
-  const firstObs = observations[0];
   const resolvedTotal = totalStays ?? stays.length;
+  const resolvedObsTotal = totalObservations ?? observations.length;
+  const mappedObsCount =
+    mappableObservationsCount ??
+    observations.filter(
+      (o) =>
+        typeof o.lat === "number" &&
+        Number.isFinite(o.lat) &&
+        typeof o.lon === "number" &&
+        Number.isFinite(o.lon) &&
+        !(o.lat === 0 && o.lon === 0)
+    ).length;
   const activeSort: StaySortMode = searchState?.sort ?? "distance_asc";
   const activeMaxBortle = searchState?.maxBortle;
 
+  const updateActiveTab = (tab: AreaTab) => {
+    if (onChangeActiveTab) {
+      onChangeActiveTab(tab);
+    } else {
+      setLocalActiveTab(tab);
+    }
+  };
+
   const handleSelectTab = (tab: AreaTab) => {
-    setActiveTab(tab);
+    updateActiveTab(tab);
     setExpanded(true);
+  };
+
+  const handleMobileModeButtonClick = (tab: AreaTab) => {
+    if (activeTab === tab) {
+      onOpenAreaList(tab);
+    } else {
+      updateActiveTab(tab);
+    }
   };
 
   const handleSubmitKeyword = (e: React.FormEvent) => {
@@ -157,11 +255,11 @@ export const AreaExplorePanel: React.FC<AreaExplorePanelProps> = ({
             onClick={() => handleSelectTab("reviews")}
             className={`py-1.5 text-xs rounded-lg font-medium transition cursor-pointer ${
               expanded && activeTab === "reviews"
-                ? "bg-[#162b42] text-[#7be2fb] border border-[#67d7f7]/35"
+                ? "bg-amber-950/70 text-amber-300 border border-amber-400/40"
                 : "bg-[#141f30] text-slate-300 border border-white/[0.06] hover:text-white"
             }`}
           >
-            관측 후기
+            관측 후기{resolvedObsTotal > 0 ? ` (${resolvedObsTotal})` : ""}
           </button>
         </div>
 
@@ -362,44 +460,139 @@ export const AreaExplorePanel: React.FC<AreaExplorePanelProps> = ({
 
             {activeTab === "reviews" && (
               <>
-                {firstObs ? (
+                <div className="flex items-center justify-between text-[11px] text-slate-400">
+                  <span>
+                    {loadingObservations
+                      ? "후기 검색 중..."
+                      : `총 ${resolvedObsTotal}건 (지도 표시 ${mappedObsCount}건)`}
+                  </span>
+                  {obsSearchState?.scope && (
+                    <span className="text-[10px] text-amber-300/90">
+                      {obsSearchState.scope === "viewport" ? "선택 지도 범위" : "전국 전체"}
+                    </span>
+                  )}
+                </div>
+
+                {obsError && <p className="text-[11px] text-rose-300">{obsError}</p>}
+
+                {loadingObservations && observations.length === 0 ? (
+                  <div className="p-4 rounded-xl bg-[#142033] border border-white/[0.07] text-center text-xs text-slate-400">
+                    후기를 불러오는 중...
+                  </div>
+                ) : observations.length > 0 ? (
                   <div
-                    onClick={() => onOpenObservationDetail(firstObs)}
-                    className="p-3 rounded-xl bg-[#142033] border border-white/[0.07] hover:border-[#67d7f7]/40 transition cursor-pointer space-y-2"
+                    ref={obsScrollContainerRef}
+                    onScroll={(e) => {
+                      savedObsScrollTopRef.current = e.currentTarget.scrollTop;
+                    }}
+                    className="max-h-[44vh] overflow-y-auto pr-1 space-y-2"
                   >
-                    {(firstObs.media?.[0]?.url || firstObs.coverMediaUrl) && (
-                      <div className="relative h-24 w-full overflow-hidden rounded-lg bg-[#0b1320]">
-                        <img
-                          src={firstObs.media?.[0]?.url || firstObs.coverMediaUrl || ""}
-                          alt={firstObs.title}
-                          className="w-full h-full object-cover"
-                        />
-                        {Math.max(firstObs.media?.length || 0, firstObs.mediaCount || 0) > 1 && (
-                          <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/75 text-[10px] text-white font-semibold">
-                            +{Math.max(firstObs.media?.length || 0, firstObs.mediaCount || 0) - 1}
-                          </span>
-                        )}
-                      </div>
-                    )}
-                    <div>
-                      <p className="text-[13px] font-semibold text-white line-clamp-1">
-                        {firstObs.title}
-                      </p>
-                      <p className="text-[11px] text-slate-400 mt-1 truncate">
-                        {firstObs.locationName || firstObs.regionTag || "자유 기록"} ·{" "}
-                        {formatUtcToKst(firstObs.observedStartAt)}
-                      </p>
-                      <p className="text-[11px] text-[#67d7f7] mt-1">후기 보기</p>
+                    {observations.map((obs) => {
+                      const coverUrl = obs.media?.[0]?.url || obs.coverMediaUrl || "";
+                      const photoCount = Math.max(obs.media?.length || 0, obs.mediaCount || 0);
+                      const hasCoords =
+                        typeof obs.lat === "number" &&
+                        Number.isFinite(obs.lat) &&
+                        typeof obs.lon === "number" &&
+                        Number.isFinite(obs.lon) &&
+                        !(obs.lat === 0 && obs.lon === 0);
+                      const catLabel = obs.category
+                        ? OBSERVATION_CATEGORY_LABELS[obs.category]
+                        : "후기";
+
+                      return (
+                        <div
+                          key={obs.id}
+                          onClick={() => onOpenObservationDetail(obs)}
+                          className="p-2.5 rounded-xl bg-[#142033] border border-white/[0.07] hover:border-amber-400/45 transition cursor-pointer flex items-center gap-2.5"
+                        >
+                          {coverUrl ? (
+                            <div className="relative w-16 h-14 shrink-0 overflow-hidden rounded-lg bg-[#0b1320]">
+                              <img
+                                src={coverUrl}
+                                alt={obs.title}
+                                loading="lazy"
+                                className="w-full h-full object-cover"
+                              />
+                              {photoCount > 1 && (
+                                <span className="absolute bottom-1 right-1 px-1 py-0.5 rounded bg-black/75 text-[9px] text-white font-semibold">
+                                  +{photoCount - 1}
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="w-16 h-14 rounded-lg bg-[#0b1320] border border-white/10 shrink-0 flex items-center justify-center text-[10px] text-slate-500">
+                              {catLabel}
+                            </div>
+                          )}
+                          <div className="flex-1 min-w-0">
+                            <p className="text-xs font-semibold text-white line-clamp-1">
+                              {obs.title}
+                            </p>
+                            <div className="mt-1 flex flex-wrap items-center gap-1 text-[10px]">
+                              <span
+                                className={`px-1.5 py-0.5 rounded border font-semibold ${
+                                  hasCoords
+                                    ? "bg-amber-950/70 text-amber-300 border-amber-400/35"
+                                    : "bg-slate-800/80 text-slate-400 border-white/10"
+                                }`}
+                              >
+                                {hasCoords ? "지도 표시" : "위치 미지정"}
+                              </span>
+                              {obs.bortleSnapshot && (
+                                <span className="px-1.5 py-0.5 rounded bg-[#16273d] text-[#7be2fb] font-semibold">
+                                  Bortle {obs.bortleSnapshot}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[10px] text-slate-400 mt-1 truncate">
+                              {obs.locationName || obs.regionTag || "자유 기록"} ·{" "}
+                              {formatUtcToKst(obs.observedStartAt)}
+                            </p>
+                          </div>
+                        </div>
+                      );
+                    })}
+
+                    <div ref={obsSentinelRef} className="pt-1 text-center">
+                      {loadingMoreObservations ? (
+                        <p className="text-[11px] text-amber-300 py-1">불러오는 중...</p>
+                      ) : hasMoreObservations && onLoadMoreObservations ? (
+                        <button
+                          type="button"
+                          onClick={onLoadMoreObservations}
+                          className="w-full py-1.5 rounded-lg bg-[#142033] hover:bg-[#1a2b44] text-[11px] font-semibold text-amber-300 border border-amber-400/30 transition cursor-pointer"
+                        >
+                          더 불러오기
+                        </button>
+                      ) : (
+                        <p className="text-[10px] text-slate-500 py-1">
+                          모든 후기를 불러왔습니다.
+                        </p>
+                      )}
                     </div>
                   </div>
                 ) : (
-                  <div className="p-3 rounded-xl bg-[#142033] border border-white/[0.07] text-[11px] text-slate-400">
-                    아직 공개 후기가 없어요.
+                  <div className="p-3 rounded-xl bg-[#142033] border border-white/[0.07] text-center space-y-2">
+                    <p className="text-[11px] text-slate-400">
+                      {obsSearchState?.scope === "viewport"
+                        ? "이 지도 범위에 등록된 후기가 없어요."
+                        : "아직 공개 후기가 없어요."}
+                    </p>
+                    {onSearchObservations && obsSearchState?.scope === "viewport" && (
+                      <button
+                        type="button"
+                        onClick={() => onSearchObservations({ scope: "all" })}
+                        className="px-2.5 py-1 rounded-lg bg-amber-950/70 text-amber-300 text-[11px] font-semibold border border-amber-400/35 cursor-pointer"
+                      >
+                        전국 전체 후기 보기
+                      </button>
+                    )}
                   </div>
                 )}
                 <button
                   onClick={() => onOpenAreaList("reviews")}
-                  className="w-full py-2.5 rounded-xl bg-[#62d9f7] hover:bg-[#7be2fb] text-[#07131e] text-xs font-bold transition cursor-pointer"
+                  className="w-full py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#07131e] text-xs font-bold transition cursor-pointer"
                 >
                   관측 후기 전체 보기
                 </button>
@@ -409,20 +602,34 @@ export const AreaExplorePanel: React.FC<AreaExplorePanelProps> = ({
         )}
       </div>
 
-      {/* 모바일 하단 플로팅 CTA 바 */}
+      {/* 모바일 하단 플로팅 CTA 바 (1탭: 지도 마커 전환 & 강조, 강조 상태에서 2탭: 목록 이동) */}
       <div className="md:hidden fixed bottom-16 left-3 right-3 z-30">
         <div className="bg-[#0f1826]/95 backdrop-blur-md border border-white/[0.09] rounded-2xl p-2 shadow-2xl grid grid-cols-2 gap-2">
           <button
-            onClick={() => onOpenAreaList("stays")}
-            className="py-2.5 rounded-xl bg-[#62d9f7] hover:bg-[#7be2fb] text-[#07131e] text-xs font-bold transition cursor-pointer"
+            type="button"
+            aria-pressed={activeTab === "stays"}
+            onClick={() => handleMobileModeButtonClick("stays")}
+            className={`py-2.5 rounded-xl text-xs transition cursor-pointer ${
+              activeTab === "stays"
+                ? "bg-[#62d9f7] hover:bg-[#7be2fb] text-[#07131e] font-bold"
+                : "bg-[#152236] hover:bg-[#1c2d47] text-slate-200 font-semibold border border-white/10"
+            }`}
           >
-            주변 숙소{resolvedTotal > 0 ? ` (${resolvedTotal})` : ""}
+            {activeTab === "stays" ? "숙소 목록 보기" : "숙소"}
+            {resolvedTotal > 0 ? ` (${resolvedTotal})` : ""}
           </button>
           <button
-            onClick={() => onOpenAreaList("reviews")}
-            className="py-2.5 rounded-xl bg-[#152236] hover:bg-[#1c2d47] text-slate-200 text-xs font-semibold border border-white/10 transition cursor-pointer"
+            type="button"
+            aria-pressed={activeTab === "reviews"}
+            onClick={() => handleMobileModeButtonClick("reviews")}
+            className={`py-2.5 rounded-xl text-xs transition cursor-pointer ${
+              activeTab === "reviews"
+                ? "bg-amber-400 hover:bg-amber-300 text-[#07131e] font-bold"
+                : "bg-[#152236] hover:bg-[#1c2d47] text-slate-200 font-semibold border border-white/10"
+            }`}
           >
-            관측 후기
+            {activeTab === "reviews" ? "후기 목록 보기" : "후기"}
+            {resolvedObsTotal > 0 ? ` (${resolvedObsTotal})` : ""}
           </button>
         </div>
       </div>
